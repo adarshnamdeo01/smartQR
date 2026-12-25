@@ -48,7 +48,7 @@ function serializePublicBusiness(business) {
 async function recordAndReturn(req, res, query, method) {
   const business = await Business.findOneAndUpdate(
     { ...query, active: true },
-    [{ $set: { scans: { $add: [{ $ifNull: ["$scans", 0] }, 1] } } }],
+    [{ $set: { scans: { $add: [{ $ifNull: ["$scans", 0] }, 1] }, lastScannedAt: new Date() } }],
     { new: true, projection: PUBLIC_PROJECTION }
   );
   if (!business) return res.status(404).json({ message: "Business not found or inactive" });

@@ -1,16 +1,21 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Store, Activity, ScanLine, Plus, ArrowUpRight, Copy, Check, CheckCircle2, PauseCircle, AlertCircle } from "lucide-react";
+import { Store, Activity, ScanLine, Plus, ArrowUpRight, Copy, Check, CheckCircle2, PauseCircle, AlertCircle, RotateCcw } from "lucide-react";
 import QRCode from "qrcode";
 import api, { PUBLIC_BASE } from "../api";
 import ShopAvatar from "../components/ShopAvatar";
+import ConfirmDialog from "../components/ConfirmDialog";
+import { formatScanDateTime } from "../utils/formatDateTime";
 
 export default function Dashboard() {
-  const [stats, setStats] = useState({ businesses: 0, active: 0, scans: 0 });
+  const [stats, setStats] = useState({ businesses: 0, active: 0, scans: 0, lastScannedAt: null });
   const [recent, setRecent] = useState([]);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [copyError, setCopyError] = useState("");
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const [resettingAll, setResettingAll] = useState(false);
   const [universalQr, setUniversalQr] = useState("");
 
   const universal = `${PUBLIC_BASE}/identify`;
@@ -59,6 +64,25 @@ export default function Dashboard() {
     }
   }
 
+  async function handleResetAllScans() {
+    setResettingAll(true);
+    setError("");
+    setNotice("");
+    try {
+      await api.post("/businesses/reset-scans");
+      setStats((prev) => ({ ...prev, scans: 0, lastScannedAt: null }));
+      setRecent((prev) => prev.map((b) => ({ ...b, scans: 0, lastScannedAt: null })));
+      setNotice("All scan counts and history have been reset.");
+      setConfirmResetAll(false);
+    } catch (err) {
+      setError(err.response?.data?.message || "Could not reset scan counts.");
+    } finally {
+      setResettingAll(false);
+    }
+  }
+
+  const lastOverviewScan = formatScanDateTime(stats.lastScannedAt);
+
   return (
     <>
       <div className="page-heading">
@@ -66,11 +90,28 @@ export default function Dashboard() {
           <h1>Network overview</h1>
           <p>Monitor your registered businesses, active links, and scan activity.</p>
         </div>
-        <Link className="btn primary" to="/admin/businesses/new">
-          <Plus size={17} aria-hidden="true" />
-          <span>Add business</span>
-        </Link>
+        <div className="heading-actions">
+          <button
+            type="button"
+            className="btn secondary"
+            disabled={resettingAll}
+            onClick={() => setConfirmResetAll(true)}
+          >
+            <RotateCcw size={16} aria-hidden="true" />
+            <span>Reset all scans</span>
+          </button>
+          <Link className="btn primary" to="/admin/businesses/new">
+            <Plus size={17} aria-hidden="true" />
+            <span>Add business</span>
+          </Link>
+        </div>
       </div>
+
+      {notice && (
+        <div className="success-note" role="status" style={{ marginBottom: 16 }}>
+          {notice}
+        </div>
+      )}
 
       {error && (
         <div className="error-box" role="alert" style={{ marginBottom: 16 }}>
@@ -82,7 +123,20 @@ export default function Dashboard() {
       <div className="stats-grid">
         <Stat icon={<Store size={18} aria-hidden="true" />} label="Total businesses" value={stats.businesses} />
         <Stat icon={<Activity size={18} aria-hidden="true" />} label="Active shops" value={stats.active} />
-        <Stat icon={<ScanLine size={18} aria-hidden="true" />} label="Total scans" value={stats.scans} />
+        <Stat
+          icon={<ScanLine size={18} aria-hidden="true" />}
+          label="Total scans"
+          value={stats.scans}
+          sub={
+            lastOverviewScan ? (
+              <>
+                Last: <time dateTime={lastOverviewScan.iso}>{lastOverviewScan.label}</time>
+              </>
+            ) : (
+              "No scans recorded yet"
+            )
+          }
+        />
       </div>
 
       <div className="content-grid">
@@ -99,22 +153,33 @@ export default function Dashboard() {
           </div>
 
           {recent.length ? (
-            recent.map((b) => (
-              <Link className="business-row" to={`/admin/businesses/${b.businessId}`} key={b.businessId}>
-                <ShopAvatar name={b.name} logoUrl={b.logoUrl} />
-                <div className="row-main">
-                  <b>{b.name}</b>
-                  <small>
-                    <span className="mono">{b.shopCode}</span> · {b.address || "No address added"}
-                  </small>
-                </div>
-                <span className={`status ${b.active ? "active" : "inactive"}`}>
-                  {b.active ? <CheckCircle2 size={13} aria-hidden="true" /> : <PauseCircle size={13} aria-hidden="true" />}
-                  <span>{b.active ? "Active" : "Inactive"}</span>
-                </span>
-                <ArrowUpRight size={16} className="muted" aria-hidden="true" />
-              </Link>
-            ))
+            recent.map((b) => {
+              const lastScan = formatScanDateTime(b.lastScannedAt);
+              return (
+                <Link className="business-row" to={`/admin/businesses/${b.businessId}`} key={b.businessId}>
+                  <ShopAvatar name={b.name} logoUrl={b.logoUrl} />
+                  <div className="row-main">
+                    <b>{b.name}</b>
+                    <small>
+                      <span className="mono">{b.shopCode}</span> · {b.scans || 0} scans
+                      {lastScan ? (
+                        <>
+                          {" · Last: "}
+                          <time dateTime={lastScan.iso}>{lastScan.label}</time>
+                        </>
+                      ) : (
+                        ""
+                      )}
+                    </small>
+                  </div>
+                  <span className={`status ${b.active ? "active" : "inactive"}`}>
+                    {b.active ? <CheckCircle2 size={13} aria-hidden="true" /> : <PauseCircle size={13} aria-hidden="true" />}
+                    <span>{b.active ? "Active" : "Inactive"}</span>
+                  </span>
+                  <ArrowUpRight size={16} className="muted" aria-hidden="true" />
+                </Link>
+              );
+            })
           ) : (
             <div className="empty-state">No businesses yet. Add your first customer to get started.</div>
           )}
@@ -149,11 +214,21 @@ export default function Dashboard() {
           </button>
         </section>
       </div>
+
+      <ConfirmDialog
+        open={confirmResetAll}
+        title="Reset all scan counts?"
+        message="This will reset every business's scan count to 0 and clear all recorded scan timestamps and history."
+        confirmLabel="Reset all scans"
+        busy={resettingAll}
+        onConfirm={handleResetAllScans}
+        onCancel={() => !resettingAll && setConfirmResetAll(false)}
+      />
     </>
   );
 }
 
-function Stat({ icon, label, value }) {
+function Stat({ icon, label, value, sub = "All time" }) {
   return (
     <div className="stat-card">
       <div className="stat-head">
@@ -161,7 +236,7 @@ function Stat({ icon, label, value }) {
         <div className="stat-icon">{icon}</div>
       </div>
       <strong>{Number(value).toLocaleString()}</strong>
-      <small>All time</small>
+      <small>{sub}</small>
     </div>
   );
 }
