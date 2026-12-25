@@ -86,14 +86,61 @@ async function attachMissingLastScannedAt(rows) {
 }
 
 router.post("/reset-scans", requireAdmin, async (_req, res) => {
-  const [bizResult, scanResult] = await Promise.all([
-    Business.updateMany({}, { $set: { scans: 0, lastScannedAt: null } }),
-    Scan.deleteMany({})
-  ]);
+  const bizResult = await Business.updateMany(
+    {},
+    [{ $set: { scans: 0, lastScannedAt: null, scanEpoch: { $add: [{ $ifNull: ["$scanEpoch", 0] }, 1] } } }]
+  );
+  const current = await Business.find({}, { businessId: 1, scanEpoch: 1 }).lean();
+  const epochByBusiness = new Map(current.map((b) => [b.businessId, b.scanEpoch || 0]));
+
+  const BATCH_SIZE = 500;
+  let deletedScans = 0;
+  let batch = [];
+
+  async function flushBatch(docs) {
+    const missingBizIds = [...new Set(docs.map((s) => s.businessId).filter((id) => !epochByBusiness.has(id)))];
+    if (missingBizIds.length) {
+      const liveBusinesses = await Business.find(
+        { businessId: { $in: missingBizIds } },
+        { businessId: 1, scanEpoch: 1 }
+      ).lean();
+      for (const b of liveBusinesses) {
+        epochByBusiness.set(b.businessId, b.scanEpoch || 0);
+      }
+      for (const id of missingBizIds) {
+        if (!epochByBusiness.has(id)) epochByBusiness.set(id, null);
+      }
+    }
+
+    const staleIds = docs
+      .filter((s) => {
+        const targetEpoch = epochByBusiness.get(s.businessId);
+        if (targetEpoch === null) return true;
+        return typeof s.scanEpoch !== "number" || s.scanEpoch < targetEpoch;
+      })
+      .map((s) => s._id);
+
+    if (staleIds.length) {
+      const scanResult = await Scan.deleteMany({ _id: { $in: staleIds } });
+      deletedScans += scanResult.deletedCount ?? 0;
+    }
+  }
+
+  for await (const scan of Scan.find({}, { _id: 1, businessId: 1, scanEpoch: 1 }).lean().cursor()) {
+    batch.push(scan);
+    if (batch.length >= BATCH_SIZE) {
+      await flushBatch(batch);
+      batch = [];
+    }
+  }
+  if (batch.length) {
+    await flushBatch(batch);
+  }
+
   res.json({
     message: "All scan counts reset",
     modifiedCount: bizResult.modifiedCount ?? 0,
-    deletedScans: scanResult.deletedCount ?? 0
+    deletedScans
   });
 });
 
@@ -174,11 +221,15 @@ router.get("/:id", requireAdmin, async (req, res) => {
 router.post("/:id/reset-scans", requireAdmin, async (req, res) => {
   const business = await Business.findOneAndUpdate(
     { businessId: req.params.id },
-    { $set: { scans: 0, lastScannedAt: null } },
+    [{ $set: { scans: 0, lastScannedAt: null, scanEpoch: { $add: [{ $ifNull: ["$scanEpoch", 0] }, 1] } } }],
     { new: true }
   );
   if (!business) return res.status(404).json({ message: "Business not found" });
-  await Scan.deleteMany({ businessId: req.params.id });
+  const currentEpoch = business.scanEpoch || 0;
+  await Scan.deleteMany({
+    businessId: req.params.id,
+    $or: [{ scanEpoch: { $lt: currentEpoch } }, { scanEpoch: { $exists: false } }]
+  });
   res.json({ message: "Shop scan count reset", business });
 });
 

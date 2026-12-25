@@ -7,7 +7,6 @@ export default function Identify() {
   const [code, setCode] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
-  const [slowNotice, setSlowNotice] = useState(false);
   const inputRef = useRef(null);
   const navigate = useNavigate();
 
@@ -31,10 +30,13 @@ export default function Identify() {
     }
     setError("");
     setLoading(true);
-    setSlowNotice(false);
-    const slowTimer = window.setTimeout(() => setSlowNotice(true), 2500);
     try {
       const { data } = await api.post("/public/verify-code", { code });
+      try {
+        sessionStorage.setItem(`smartqr_shop_${data.businessId}`, JSON.stringify(data));
+      } catch {
+        // Ignore storage quota or private browsing errors
+      }
       navigate(`/business/${data.businessId}`, { state: { business: data } });
     } catch (err) {
       const msg = !err.response
@@ -43,8 +45,6 @@ export default function Identify() {
       setError(msg);
       inputRef.current?.focus();
     } finally {
-      window.clearTimeout(slowTimer);
-      setSlowNotice(false);
       setLoading(false);
     }
   }
@@ -98,15 +98,9 @@ export default function Identify() {
             )}
 
             <button type="submit" className="luxe-btn-dark" style={{ width: "100%", minBlockSize: 50 }} disabled={loading}>
-              <span>{loading ? (slowNotice ? "Waking server…" : "Opening shop…") : "Open shop page"}</span>
+              <span>{loading ? "Opening shop…" : "Open shop page"}</span>
               <ArrowRight size={17} aria-hidden="true" />
             </button>
-
-            {slowNotice && (
-              <p className="muted" role="status" aria-live="polite" style={{ margin: 0, fontSize: 12 }}>
-                First request is waking the hosted server—hang tight for a few seconds.
-              </p>
-            )}
           </form>
 
           <div

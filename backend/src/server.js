@@ -1,6 +1,7 @@
 import "dotenv/config";
 import "express-async-errors";
 import express from "express";
+import compression from "compression";
 import cors from "cors";
 import morgan from "morgan";
 import { connectDB } from "./config/db.js";
@@ -41,6 +42,7 @@ const corsOptions = {
 // CORS must run before routes and body parsing so OPTIONS preflight is answered.
 app.use(cors(corsOptions));
 app.options(/.*/, cors(corsOptions));
+app.use(compression());
 app.use(express.json({ limit: "1mb" }));
 app.use(morgan("dev"));
 

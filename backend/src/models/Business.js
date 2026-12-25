@@ -21,9 +21,12 @@ const businessSchema = new mongoose.Schema({
   links: [linkSchema],
   active: { type: Boolean, default: true },
   scans: { type: Number, default: 0 },
-  lastScannedAt: { type: Date, default: null }
+  lastScannedAt: { type: Date, default: null },
+  scanEpoch: { type: Number, default: 0 }
 }, { timestamps: true });
 
 businessSchema.index({ createdAt: -1 });
+businessSchema.index({ businessId: 1, active: 1 });
+businessSchema.index({ shopCode: 1, active: 1 });
 
 export default mongoose.model("Business", businessSchema);

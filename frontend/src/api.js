@@ -23,6 +23,21 @@ const rawApiUrl =
 
 export const API_URL = rawApiUrl.replace(/\/+$/, "");
 
+if (typeof document !== "undefined") {
+  try {
+    const apiOrigin = new URL(API_URL).origin;
+    if (apiOrigin !== window.location.origin && !document.querySelector(`link[rel="preconnect"][href="${apiOrigin}"]`)) {
+      const link = document.createElement("link");
+      link.rel = "preconnect";
+      link.href = apiOrigin;
+      link.crossOrigin = "anonymous";
+      document.head.append(link);
+    }
+  } catch {
+    // Ignore malformed API URLs
+  }
+}
+
 // A local development URL can be baked into a production Vite build. In that
 // case, use the deployed site's actual origin for universal, QR, and NFC URLs.
 const publicBase =
@@ -55,3 +70,33 @@ api.interceptors.response.use(
 );
 
 export default api;
+
+let pendingPrefetch = null;
+
+export function resolvePublicAssetUrl(url) {
+  if (!url) return "";
+  if (url.startsWith("/public/")) return `${API_URL}${url}`;
+  return url;
+}
+
+export function startInitialPublicPrefetch() {
+  if (typeof window === "undefined") return;
+  const match = window.location.pathname.match(/^\/(qr|nfc|business)\/([^/]+)$/);
+  if (!match) return;
+  const [, kind, businessId] = match;
+  const endpoint = `/public/${kind}/${businessId}`;
+  if (pendingPrefetch?.endpoint === endpoint) return;
+
+  const promise = api.get(endpoint);
+  // Prevent unhandled-rejection warnings before PublicBusiness attaches .catch()
+  promise.catch(() => {});
+  pendingPrefetch = { endpoint, promise };
+  window.setTimeout(() => {
+    if (pendingPrefetch?.promise === promise) pendingPrefetch = null;
+  }, 1000);
+}
+
+export function consumePrefetchedPublic(endpoint) {
+  if (!pendingPrefetch || pendingPrefetch.endpoint !== endpoint) return null;
+  return pendingPrefetch.promise;
+}
