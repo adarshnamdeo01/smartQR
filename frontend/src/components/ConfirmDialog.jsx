@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef } from "react";
+import { AlertCircle } from "lucide-react";
 
 /**
  * Accessible native modal confirmation dialog using `<dialog>.showModal()`.
@@ -8,9 +9,11 @@ export default function ConfirmDialog({
   title,
   message,
   confirmLabel = "Confirm",
+  retryLabel = "Retry",
   cancelLabel = "Cancel",
   tone = "danger",
   busy = false,
+  error = "",
   onConfirm,
   onCancel
 }) {
@@ -32,9 +35,8 @@ export default function ConfirmDialog({
 
   function handleClose() {
     const dialog = dialogRef.current;
-    const val = dialog?.returnValue || "";
     if (dialog) dialog.returnValue = "";
-    if (val !== "confirm" && open) {
+    if (open) {
       onCancel?.();
     }
   }
@@ -82,6 +84,12 @@ export default function ConfirmDialog({
           {title}
         </h1>
         {message && <p className="confirm-dialog-message">{message}</p>}
+        {error && (
+          <div className="error-box" role="alert">
+            <AlertCircle size={16} aria-hidden="true" />
+            <span>{error}</span>
+          </div>
+        )}
         <div className="confirm-dialog-actions">
           <button
             type="button"
@@ -96,12 +104,9 @@ export default function ConfirmDialog({
             type="button"
             className={`btn ${tone === "danger" ? "danger" : "primary"} small`}
             disabled={busy}
-            onClick={() => {
-              if (dialogRef.current) dialogRef.current.returnValue = "confirm";
-              onConfirm?.();
-            }}
+            onClick={() => onConfirm?.()}
           >
-            {busy ? "Please wait…" : confirmLabel}
+            {busy ? "Please wait…" : error ? retryLabel : confirmLabel}
           </button>
         </div>
       </div>

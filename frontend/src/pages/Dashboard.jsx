@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Store, Activity, ScanLine, Plus, ArrowUpRight, Copy, Check, CheckCircle2, PauseCircle, AlertCircle, RotateCcw } from "lucide-react";
 import QRCode from "qrcode";
@@ -10,13 +10,16 @@ import { formatScanDateTime } from "../utils/formatDateTime";
 export default function Dashboard() {
   const [stats, setStats] = useState({ businesses: 0, active: 0, scans: 0, lastScannedAt: null });
   const [recent, setRecent] = useState([]);
+  const [loadingMetrics, setLoadingMetrics] = useState(true);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [copyError, setCopyError] = useState("");
   const [confirmResetAll, setConfirmResetAll] = useState(false);
   const [resettingAll, setResettingAll] = useState(false);
+  const [resetError, setResetError] = useState("");
   const [universalQr, setUniversalQr] = useState("");
+  const resetStartedRef = useRef(false);
 
   const universal = `${PUBLIC_BASE}/identify`;
 
@@ -24,12 +27,17 @@ export default function Dashboard() {
     let cancelled = false;
     Promise.all([api.get("/businesses/stats/overview"), api.get("/businesses", { params: { limit: 5 } })])
       .then(([statsRes, listRes]) => {
-        if (cancelled) return;
+        if (cancelled || resetStartedRef.current) return;
         setStats(statsRes.data);
         setRecent(listRes.data.slice(0, 5));
       })
       .catch((err) => {
-        if (!cancelled) setError(err.response?.data?.message || "Could not load dashboard metrics.");
+        if (!cancelled && !resetStartedRef.current) {
+          setError(err.response?.data?.message || "Could not load dashboard metrics.");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingMetrics(false);
       });
     return () => {
       cancelled = true;
@@ -65,8 +73,9 @@ export default function Dashboard() {
   }
 
   async function handleResetAllScans() {
+    resetStartedRef.current = true;
     setResettingAll(true);
-    setError("");
+    setResetError("");
     setNotice("");
     try {
       await api.post("/businesses/reset-scans");
@@ -75,7 +84,7 @@ export default function Dashboard() {
       setNotice("All scan counts and history have been reset.");
       setConfirmResetAll(false);
     } catch (err) {
-      setError(err.response?.data?.message || "Could not reset scan counts.");
+      setResetError(err.response?.data?.message || "Could not reset scan counts.");
     } finally {
       setResettingAll(false);
     }
@@ -94,8 +103,11 @@ export default function Dashboard() {
           <button
             type="button"
             className="btn secondary"
-            disabled={resettingAll}
-            onClick={() => setConfirmResetAll(true)}
+            disabled={loadingMetrics || resettingAll}
+            onClick={() => {
+              setResetError("");
+              setConfirmResetAll(true);
+            }}
           >
             <RotateCcw size={16} aria-hidden="true" />
             <span>Reset all scans</span>
@@ -220,9 +232,16 @@ export default function Dashboard() {
         title="Reset all scan counts?"
         message="This will reset every business's scan count to 0 and clear all recorded scan timestamps and history."
         confirmLabel="Reset all scans"
+        retryLabel="Retry reset"
         busy={resettingAll}
+        error={resetError}
         onConfirm={handleResetAllScans}
-        onCancel={() => !resettingAll && setConfirmResetAll(false)}
+        onCancel={() => {
+          if (!resettingAll) {
+            setResetError("");
+            setConfirmResetAll(false);
+          }
+        }}
       />
     </>
   );

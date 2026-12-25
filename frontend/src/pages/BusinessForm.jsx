@@ -145,7 +145,7 @@ function makeClientKey() {
     : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
-async function compressImageFile(file, maxWidth) {
+async function compressImageFile(file, maxWidth, maxLength = 440_000) {
   const objectUrl = URL.createObjectURL(file);
   try {
     const img = await new Promise((resolve, reject) => {
@@ -177,7 +177,7 @@ async function compressImageFile(file, maxWidth) {
         ctx.globalCompositeOperation = "source-over";
         dataUrl = canvas.toDataURL("image/jpeg", 0.78);
       }
-      if (dataUrl.length <= 440_000) return dataUrl;
+      if (dataUrl.length <= maxLength) return dataUrl;
       scale *= 0.7;
     }
     throw new Error("Image is still too large after compression. Choose a smaller image.");
@@ -245,11 +245,14 @@ export default function BusinessForm() {
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [confirmResetScans, setConfirmResetScans] = useState(false);
   const [resettingScans, setResettingScans] = useState(false);
+  const [resetError, setResetError] = useState("");
   const [loading, setLoading] = useState(editing);
   const [generatingCode, setGeneratingCode] = useState(false);
   const [copied, setCopied] = useState("");
   const [qrDataUrl, setQrDataUrl] = useState("");
   const copyTimerRef = useRef(null);
+  const resetVersionRef = useRef(0);
+  const logoInputRef = useRef(null);
 
   useEffect(() => {
     return () => {
@@ -377,7 +380,12 @@ export default function BusinessForm() {
     event.preventDefault();
     setError("");
     setNotice("");
-    if (form.shopCode && !/^\d{4}$/.test(form.shopCode)) {
+    const trimmedCode = String(form.shopCode || "").trim();
+    if (editing && !/^\d{4}$/.test(trimmedCode)) {
+      setError("Shop ID must contain exactly 4 digits");
+      return;
+    }
+    if (!editing && trimmedCode && !/^\d{4}$/.test(trimmedCode)) {
       setError("Shop ID must contain exactly 4 digits");
       return;
     }
@@ -400,10 +408,11 @@ export default function BusinessForm() {
       category: form.category || "",
       services: form.services || "",
       accentColor: form.accentColor || "",
-      shopCode: form.shopCode || "",
+      shopCode: trimmedCode,
       active: form.active !== false,
       links: form.links.map(({ rawInput: _raw, _clientKey: _ck, ...rest }) => rest)
     };
+    const resetVerAtStart = resetVersionRef.current;
     setSaving(true);
     try {
       if (editing) {
@@ -412,7 +421,9 @@ export default function BusinessForm() {
           const preset = LINK_PRESETS[link.type] || LINK_PRESETS.custom;
           return { ...link, rawInput: preset.fromUrl(link.url) };
         });
-        setForm({ ...emptyForm, ...data, links: reloadedLinks });
+        const scanOverride =
+          resetVersionRef.current !== resetVerAtStart ? { scans: 0, lastScannedAt: null } : {};
+        setForm({ ...emptyForm, ...data, ...scanOverride, links: reloadedLinks });
         setNotice("Shop details saved successfully.");
       } else {
         const { data } = await api.post("/businesses", payload);
@@ -465,15 +476,16 @@ export default function BusinessForm() {
 
   async function resetScans() {
     setResettingScans(true);
-    setError("");
+    setResetError("");
     setNotice("");
     try {
       await api.post(`/businesses/${id}/reset-scans`);
+      resetVersionRef.current += 1;
       setForm((current) => ({ ...current, scans: 0, lastScannedAt: null }));
       setNotice("Scan count and last scanned history cleared.");
       setConfirmResetScans(false);
     } catch (err) {
-      setError(err.response?.data?.message || "Could not reset scan count");
+      setResetError(err.response?.data?.message || "Could not reset scan count");
     } finally {
       setResettingScans(false);
     }
@@ -583,27 +595,32 @@ export default function BusinessForm() {
                       placeholder="https://.../logo.png"
                     />
                   )}
-                  <label className="btn secondary small" style={{ margin: 0, cursor: "pointer" }}>
+                  <button
+                    type="button"
+                    className="btn secondary small"
+                    onClick={() => logoInputRef.current?.click()}
+                  >
                     <Upload size={14} aria-hidden="true" />
                     <span>Upload</span>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp,image/gif"
-                      className="visually-hidden"
-                      onChange={async (e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = "";
-                        if (!file) return;
-                        try {
-                          setError("");
-                          const compressed = await compressImageFile(file, 512);
-                          change("logoUrl", compressed);
-                        } catch {
-                          setError("Could not process that logo image. Try a smaller PNG or JPG.");
-                        }
-                      }}
-                    />
-                  </label>
+                  </button>
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp,image/gif"
+                    hidden
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = "";
+                      if (!file) return;
+                      try {
+                        setError("");
+                        const compressed = await compressImageFile(file, 320, 90_000);
+                        change("logoUrl", compressed);
+                      } catch {
+                        setError("Could not process that logo image. Try a smaller PNG or JPG.");
+                      }
+                    }}
+                  />
                 </div>
               </div>
 
@@ -916,7 +933,9 @@ export default function BusinessForm() {
           <section className="card sticky-panel">
             <h3>3. Shop ID &amp; activation</h3>
             <p className="muted" style={{ margin: 0 }}>
-              Assign a unique 4-digit ID or leave blank to auto-generate.
+              {editing
+                ? "Update this 4-digit ID or generate a fresh one without changing QR or NFC links."
+                : "Assign a unique 4-digit ID or leave blank to auto-generate."}
             </p>
 
             <div className="field-group">
@@ -928,6 +947,7 @@ export default function BusinessForm() {
                 className="shop-code-field"
                 inputMode="numeric"
                 pattern="\d{4}"
+                required={editing}
                 autoComplete="off"
                 spellCheck={false}
                 maxLength={4}
@@ -981,8 +1001,11 @@ export default function BusinessForm() {
                 <button
                   type="button"
                   className="btn secondary small full"
-                  disabled={resettingScans}
-                  onClick={() => setConfirmResetScans(true)}
+                  disabled={saving || resettingScans}
+                  onClick={() => {
+                    setResetError("");
+                    setConfirmResetScans(true);
+                  }}
                 >
                   <RotateCcw size={14} aria-hidden="true" />
                   <span>Reset scan count</span>
@@ -1005,7 +1028,7 @@ export default function BusinessForm() {
             <button
               type="submit"
               className="btn primary full"
-              disabled={saving}
+              disabled={saving || resettingScans}
             >
               <Save size={16} aria-hidden="true" />
               <span>{saving ? "Saving…" : editing ? "Save shop changes" : "Create shop"}</span>
@@ -1036,9 +1059,16 @@ export default function BusinessForm() {
         title="Reset shop scan count?"
         message={`This will reset scans for ${form.name || "this shop"} to 0 and clear its last scanned timestamp and scan logs.`}
         confirmLabel="Reset scan count"
+        retryLabel="Retry reset"
         busy={resettingScans}
+        error={resetError}
         onConfirm={resetScans}
-        onCancel={() => !resettingScans && setConfirmResetScans(false)}
+        onCancel={() => {
+          if (!resettingScans) {
+            setResetError("");
+            setConfirmResetScans(false);
+          }
+        }}
       />
 
       <ConfirmDialog

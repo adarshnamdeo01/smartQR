@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Search, Plus, ArrowUpRight, Store, CheckCircle2, PauseCircle, AlertCircle, RotateCcw } from "lucide-react";
 import api from "../api";
@@ -16,28 +16,50 @@ export default function Businesses() {
   const [resetTarget, setResetTarget] = useState(null);
   const [confirmResetAll, setConfirmResetAll] = useState(false);
   const [resetting, setResetting] = useState(false);
+  const [resetError, setResetError] = useState("");
+  const activeControllerRef = useRef(null);
+  const fetchSeqRef = useRef(0);
+
+  const fetchBusinesses = useCallback(async (searchQuery) => {
+    activeControllerRef.current?.abort();
+    const controller = new AbortController();
+    activeControllerRef.current = controller;
+    const seq = ++fetchSeqRef.current;
+
+    setLoading(true);
+    setError("");
+    try {
+      const { data } = await api.get("/businesses", {
+        params: { q: searchQuery },
+        signal: controller.signal
+      });
+      if (seq === fetchSeqRef.current && !controller.signal.aborted) {
+        setRows(data);
+      }
+    } catch (err) {
+      if (err.name !== "CanceledError" && err.code !== "ERR_CANCELED" && seq === fetchSeqRef.current) {
+        setError(err.response?.data?.message || "Could not load businesses.");
+      }
+    } finally {
+      if (activeControllerRef.current === controller) {
+        activeControllerRef.current = null;
+      }
+      if (seq === fetchSeqRef.current && !controller.signal.aborted) {
+        setLoading(false);
+      }
+    }
+  }, []);
 
   useEffect(() => {
-    const controller = new AbortController();
-    const t = setTimeout(async () => {
-      setLoading(true);
-      setError("");
-      try {
-        const { data } = await api.get("/businesses", { params: { q }, signal: controller.signal });
-        setRows(data);
-      } catch (err) {
-        if (err.name !== "CanceledError" && err.code !== "ERR_CANCELED") {
-          setError(err.response?.data?.message || "Could not load businesses.");
-        }
-      } finally {
-        if (!controller.signal.aborted) setLoading(false);
-      }
+    const t = setTimeout(() => {
+      fetchBusinesses(q);
     }, 250);
     return () => {
       clearTimeout(t);
-      controller.abort();
+      activeControllerRef.current?.abort();
+      activeControllerRef.current = null;
     };
-  }, [q]);
+  }, [q, fetchBusinesses]);
 
   const filtered = useMemo(() => {
     if (tab === "active") return rows.filter((b) => b.active);
@@ -47,7 +69,12 @@ export default function Businesses() {
 
   async function confirmSingleReset() {
     if (!resetTarget) return;
+    const abortedPending = Boolean(activeControllerRef.current);
+    activeControllerRef.current?.abort();
+    activeControllerRef.current = null;
+    fetchSeqRef.current += 1;
     setResetting(true);
+    setResetError("");
     setError("");
     setNotice("");
     try {
@@ -61,15 +88,26 @@ export default function Businesses() {
       );
       setNotice(`Scan count reset for ${resetTarget.name}.`);
       setResetTarget(null);
+      await fetchBusinesses(q);
     } catch (err) {
-      setError(err.response?.data?.message || "Could not reset scan count.");
+      setResetError(err.response?.data?.message || "Could not reset scan count.");
+      if (abortedPending) {
+        fetchBusinesses(q);
+      } else {
+        setLoading(false);
+      }
     } finally {
       setResetting(false);
     }
   }
 
   async function confirmGlobalReset() {
+    const abortedPending = Boolean(activeControllerRef.current);
+    activeControllerRef.current?.abort();
+    activeControllerRef.current = null;
+    fetchSeqRef.current += 1;
     setResetting(true);
+    setResetError("");
     setError("");
     setNotice("");
     try {
@@ -77,8 +115,14 @@ export default function Businesses() {
       setRows((prev) => prev.map((row) => ({ ...row, scans: 0, lastScannedAt: null })));
       setNotice("All business scan counts and history have been reset.");
       setConfirmResetAll(false);
+      await fetchBusinesses(q);
     } catch (err) {
-      setError(err.response?.data?.message || "Could not reset scan counts.");
+      setResetError(err.response?.data?.message || "Could not reset scan counts.");
+      if (abortedPending) {
+        fetchBusinesses(q);
+      } else {
+        setLoading(false);
+      }
     } finally {
       setResetting(false);
     }
@@ -96,7 +140,10 @@ export default function Businesses() {
             type="button"
             className="btn secondary"
             disabled={resetting}
-            onClick={() => setConfirmResetAll(true)}
+            onClick={() => {
+              setResetError("");
+              setConfirmResetAll(true);
+            }}
           >
             <RotateCcw size={16} aria-hidden="true" />
             <span>Reset all scans</span>
@@ -233,7 +280,10 @@ export default function Businesses() {
                             className="icon-btn"
                             aria-label={`Reset scan count for ${b.name}`}
                             disabled={resetting}
-                            onClick={() => setResetTarget(b)}
+                            onClick={() => {
+                              setResetError("");
+                              setResetTarget(b);
+                            }}
                           >
                             <RotateCcw size={16} aria-hidden="true" />
                           </button>
@@ -266,9 +316,16 @@ export default function Businesses() {
         title={`Reset scans for ${resetTarget?.name || "this shop"}?`}
         message="This will set the shop's scan count to 0 and clear its last scanned timestamp and scan logs."
         confirmLabel="Reset scans"
+        retryLabel="Retry reset"
         busy={resetting}
+        error={resetError}
         onConfirm={confirmSingleReset}
-        onCancel={() => !resetting && setResetTarget(null)}
+        onCancel={() => {
+          if (!resetting) {
+            setResetError("");
+            setResetTarget(null);
+          }
+        }}
       />
 
       <ConfirmDialog
@@ -276,9 +333,16 @@ export default function Businesses() {
         title="Reset all scan counts?"
         message="This will set every shop's scan count to 0 and clear all recorded scan timestamps and history."
         confirmLabel="Reset all scans"
+        retryLabel="Retry reset"
         busy={resetting}
+        error={resetError}
         onConfirm={confirmGlobalReset}
-        onCancel={() => !resetting && setConfirmResetAll(false)}
+        onCancel={() => {
+          if (!resetting) {
+            setResetError("");
+            setConfirmResetAll(false);
+          }
+        }}
       />
     </>
   );
