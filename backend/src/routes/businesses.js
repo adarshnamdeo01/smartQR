@@ -52,14 +52,49 @@ function validateAndNormalizeLinks(links, preserveIds = false) {
 }
 
 router.get("/stats/overview", requireAdmin, async (_req, res) => {
-  const [businesses, active, scans] = await Promise.all([
-    Business.countDocuments(), Business.countDocuments({ active: true }), Scan.countDocuments()
+  const [businesses, active, scans, latestScan] = await Promise.all([
+    Business.countDocuments(),
+    Business.countDocuments({ active: true }),
+    Scan.countDocuments(),
+    Scan.findOne().sort({ createdAt: -1 }).select("createdAt").lean()
   ]);
-  res.json({ businesses, active, scans });
+  res.json({ businesses, active, scans, lastScannedAt: latestScan?.createdAt || null });
 });
 
 router.get("/next-shop-code", requireAdmin, async (_req, res) => {
   res.json({ shopCode: await generateShopCode() });
+});
+
+async function attachMissingLastScannedAt(rows) {
+  const missingIds = rows
+    .filter((b) => !b.lastScannedAt && (b.scans || 0) > 0)
+    .map((b) => b.businessId);
+  if (!missingIds.length) return rows;
+
+  const latestByBusiness = await Scan.aggregate([
+    { $match: { businessId: { $in: missingIds } } },
+    { $group: { _id: "$businessId", lastScannedAt: { $max: "$createdAt" } } }
+  ]);
+  const map = new Map(latestByBusiness.map((entry) => [entry._id, entry.lastScannedAt]));
+  return rows.map((row) => {
+    const obj = typeof row.toObject === "function" ? row.toObject() : row;
+    if (!obj.lastScannedAt && map.has(obj.businessId)) {
+      return { ...obj, lastScannedAt: map.get(obj.businessId) };
+    }
+    return obj;
+  });
+}
+
+router.post("/reset-scans", requireAdmin, async (_req, res) => {
+  const [bizResult, scanResult] = await Promise.all([
+    Business.updateMany({}, { $set: { scans: 0, lastScannedAt: null } }),
+    Scan.deleteMany({})
+  ]);
+  res.json({
+    message: "All scan counts reset",
+    modifiedCount: bizResult.modifiedCount ?? 0,
+    deletedScans: scanResult.deletedCount ?? 0
+  });
 });
 
 router.get("/", requireAdmin, async (req, res) => {
@@ -70,7 +105,7 @@ router.get("/", requireAdmin, async (req, res) => {
   const query = Business.find(filter).select("-coverImageUrl").sort({ createdAt: -1 });
   if (limit > 0) query.limit(limit);
   const rows = await query;
-  res.json(rows);
+  res.json(await attachMissingLastScannedAt(rows));
 });
 
 router.post("/", requireAdmin, async (req, res) => {
@@ -132,7 +167,19 @@ router.post("/", requireAdmin, async (req, res) => {
 router.get("/:id", requireAdmin, async (req, res) => {
   const business = await Business.findOne({ businessId: req.params.id });
   if (!business) return res.status(404).json({ message: "Business not found" });
-  res.json(business);
+  const [enriched] = await attachMissingLastScannedAt([business]);
+  res.json(enriched);
+});
+
+router.post("/:id/reset-scans", requireAdmin, async (req, res) => {
+  const business = await Business.findOneAndUpdate(
+    { businessId: req.params.id },
+    { $set: { scans: 0, lastScannedAt: null } },
+    { new: true }
+  );
+  if (!business) return res.status(404).json({ message: "Business not found" });
+  await Scan.deleteMany({ businessId: req.params.id });
+  res.json({ message: "Shop scan count reset", business });
 });
 
 router.put("/:id", requireAdmin, async (req, res) => {

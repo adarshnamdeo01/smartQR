@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { Search, Plus, ArrowUpRight, Store, CheckCircle2, PauseCircle, AlertCircle } from "lucide-react";
+import { Search, Plus, ArrowUpRight, Store, CheckCircle2, PauseCircle, AlertCircle, RotateCcw } from "lucide-react";
 import api from "../api";
 import ShopAvatar from "../components/ShopAvatar";
+import ConfirmDialog from "../components/ConfirmDialog";
+import { formatScanDateTime } from "../utils/formatDateTime";
 
 export default function Businesses() {
   const [rows, setRows] = useState([]);
@@ -10,6 +12,10 @@ export default function Businesses() {
   const [tab, setTab] = useState("all");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [resetTarget, setResetTarget] = useState(null);
+  const [confirmResetAll, setConfirmResetAll] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -39,6 +45,45 @@ export default function Businesses() {
     return rows;
   }, [rows, tab]);
 
+  async function confirmSingleReset() {
+    if (!resetTarget) return;
+    setResetting(true);
+    setError("");
+    setNotice("");
+    try {
+      await api.post(`/businesses/${resetTarget.businessId}/reset-scans`);
+      setRows((prev) =>
+        prev.map((row) =>
+          row.businessId === resetTarget.businessId
+            ? { ...row, scans: 0, lastScannedAt: null }
+            : row
+        )
+      );
+      setNotice(`Scan count reset for ${resetTarget.name}.`);
+      setResetTarget(null);
+    } catch (err) {
+      setError(err.response?.data?.message || "Could not reset scan count.");
+    } finally {
+      setResetting(false);
+    }
+  }
+
+  async function confirmGlobalReset() {
+    setResetting(true);
+    setError("");
+    setNotice("");
+    try {
+      await api.post("/businesses/reset-scans");
+      setRows((prev) => prev.map((row) => ({ ...row, scans: 0, lastScannedAt: null })));
+      setNotice("All business scan counts and history have been reset.");
+      setConfirmResetAll(false);
+    } catch (err) {
+      setError(err.response?.data?.message || "Could not reset scan counts.");
+    } finally {
+      setResetting(false);
+    }
+  }
+
   return (
     <>
       <div className="page-heading">
@@ -46,10 +91,21 @@ export default function Businesses() {
           <h1>Businesses</h1>
           <p>Register shops, manage business links, QR codes, and NFC setup.</p>
         </div>
-        <Link className="btn primary" to="/admin/businesses/new">
-          <Plus size={17} aria-hidden="true" />
-          <span>Add business</span>
-        </Link>
+        <div className="heading-actions">
+          <button
+            type="button"
+            className="btn secondary"
+            disabled={resetting}
+            onClick={() => setConfirmResetAll(true)}
+          >
+            <RotateCcw size={16} aria-hidden="true" />
+            <span>Reset all scans</span>
+          </button>
+          <Link className="btn primary" to="/admin/businesses/new">
+            <Plus size={17} aria-hidden="true" />
+            <span>Add business</span>
+          </Link>
+        </div>
       </div>
 
       <section className="card">
@@ -90,6 +146,12 @@ export default function Businesses() {
           </search>
         </div>
 
+        {notice && (
+          <div className="success-note" role="status" style={{ marginBottom: 16 }}>
+            {notice}
+          </div>
+        )}
+
         {error && (
           <div className="error-box" role="alert" style={{ marginBottom: 16 }}>
             <AlertCircle size={16} aria-hidden="true" />
@@ -117,54 +179,76 @@ export default function Businesses() {
                   <th scope="col" className="num">
                     Scans
                   </th>
+                  <th scope="col">Last scanned</th>
                   <th scope="col">Status</th>
                   <th scope="col">
-                    <span className="visually-hidden">Configure</span>
+                    <span className="visually-hidden">Actions</span>
                   </th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((b) => (
-                  <tr key={b.businessId}>
-                    <th scope="row">
-                      <div className="table-business">
-                        <ShopAvatar name={b.name} logoUrl={b.logoUrl} />
-                        <div>
-                          <b>{b.name}</b>
-                          <small>{b.address || "No address added"}</small>
+                {filtered.map((b) => {
+                  const lastScan = formatScanDateTime(b.lastScannedAt);
+                  return (
+                    <tr key={b.businessId}>
+                      <th scope="row">
+                        <div className="table-business">
+                          <ShopAvatar name={b.name} logoUrl={b.logoUrl} />
+                          <div>
+                            <b>{b.name}</b>
+                            <small>{b.address || "No address added"}</small>
+                          </div>
                         </div>
-                      </div>
-                    </th>
-                    <td data-label="Shop ID">
-                      <code className="code-badge">{b.shopCode}</code>
-                    </td>
-                    <td data-label="Active links" className="num mono">
-                      {b.links?.filter((x) => x.active).length || 0}
-                    </td>
-                    <td data-label="Scans" className="num mono">
-                      {b.scans || 0}
-                    </td>
-                    <td data-label="Status">
-                      <span className={`status ${b.active ? "active" : "inactive"}`}>
-                        {b.active ? (
-                          <CheckCircle2 size={13} aria-hidden="true" />
+                      </th>
+                      <td data-label="Shop ID">
+                        <code className="code-badge">{b.shopCode}</code>
+                      </td>
+                      <td data-label="Active links" className="num mono">
+                        {b.links?.filter((x) => x.active).length || 0}
+                      </td>
+                      <td data-label="Scans" className="num mono">
+                        {b.scans || 0}
+                      </td>
+                      <td data-label="Last scanned">
+                        {lastScan ? (
+                          <time dateTime={lastScan.iso}>{lastScan.label}</time>
                         ) : (
-                          <PauseCircle size={13} aria-hidden="true" />
+                          <span className="muted">Never</span>
                         )}
-                        <span>{b.active ? "Active" : "Inactive"}</span>
-                      </span>
-                    </td>
-                    <td data-label="Configure">
-                      <Link
-                        className="icon-link"
-                        to={`/admin/businesses/${b.businessId}`}
-                        aria-label={`Configure ${b.name}`}
-                      >
-                        <ArrowUpRight size={17} aria-hidden="true" />
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td data-label="Status">
+                        <span className={`status ${b.active ? "active" : "inactive"}`}>
+                          {b.active ? (
+                            <CheckCircle2 size={13} aria-hidden="true" />
+                          ) : (
+                            <PauseCircle size={13} aria-hidden="true" />
+                          )}
+                          <span>{b.active ? "Active" : "Inactive"}</span>
+                        </span>
+                      </td>
+                      <td data-label="Actions">
+                        <div className="table-actions">
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            aria-label={`Reset scan count for ${b.name}`}
+                            disabled={resetting}
+                            onClick={() => setResetTarget(b)}
+                          >
+                            <RotateCcw size={16} aria-hidden="true" />
+                          </button>
+                          <Link
+                            className="icon-link"
+                            to={`/admin/businesses/${b.businessId}`}
+                            aria-label={`Configure ${b.name}`}
+                          >
+                            <ArrowUpRight size={17} aria-hidden="true" />
+                          </Link>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -176,6 +260,26 @@ export default function Businesses() {
           </div>
         )}
       </section>
+
+      <ConfirmDialog
+        open={Boolean(resetTarget)}
+        title={`Reset scans for ${resetTarget?.name || "this shop"}?`}
+        message="This will set the shop's scan count to 0 and clear its last scanned timestamp and scan logs."
+        confirmLabel="Reset scans"
+        busy={resetting}
+        onConfirm={confirmSingleReset}
+        onCancel={() => !resetting && setResetTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={confirmResetAll}
+        title="Reset all scan counts?"
+        message="This will set every shop's scan count to 0 and clear all recorded scan timestamps and history."
+        confirmLabel="Reset all scans"
+        busy={resetting}
+        onConfirm={confirmGlobalReset}
+        onCancel={() => !resetting && setConfirmResetAll(false)}
+      />
     </>
   );
 }

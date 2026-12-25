@@ -11,14 +11,11 @@ import {
   ArrowUpRight,
   Link as LinkIcon,
   MapPinned,
-  AlertCircle,
-  Copy,
-  Check,
-  RefreshCw,
-  Sparkles
+  Share2,
+  Check
 } from "lucide-react";
 import api from "../api";
-import { detectNiche, generateShopReview, NICHE_LABELS } from "../utils/reviewGenerator";
+import { detectNiche, NICHE_LABELS } from "../utils/reviewGenerator";
 
 const icons = {
   instagram: Instagram,
@@ -29,6 +26,17 @@ const icons = {
   facebook: Facebook,
   youtube: Youtube,
   custom: LinkIcon
+};
+
+const PLATFORM_HINTS = {
+  google_reviews: "Share your experience",
+  whatsapp: "Message directly",
+  google_maps: "View directions",
+  instagram: "Instagram",
+  website: "Official website",
+  facebook: "Facebook",
+  youtube: "YouTube",
+  custom: "Featured link"
 };
 
 function contrastInkForHex(hex) {
@@ -48,9 +56,7 @@ export default function PublicBusiness({ method }) {
   const [business, setBusiness] = useState(preloaded || null);
   const [error, setError] = useState("");
   const [logoFailed, setLogoFailed] = useState(false);
-  const [reviewDraft, setReviewDraft] = useState("");
-  const [reviewCopied, setReviewCopied] = useState(false);
-  const [copyError, setCopyError] = useState("");
+  const [linkCopied, setLinkCopied] = useState(false);
   const copyTimerRef = useRef(null);
 
   useEffect(() => {
@@ -61,8 +67,7 @@ export default function PublicBusiness({ method }) {
 
   useEffect(() => {
     setLogoFailed(false);
-    setReviewCopied(false);
-    setCopyError("");
+    setLinkCopied(false);
     if (preloaded && preloaded.businessId === businessId) {
       setBusiness(preloaded);
       setError("");
@@ -91,71 +96,41 @@ export default function PublicBusiness({ method }) {
   }, [businessId, method, preloaded]);
 
   const activeLinks = useMemo(() => business?.links || [], [business]);
-  const reviewLink = useMemo(
-    () => activeLinks.find((link) => link.type === "google_reviews"),
-    [activeLinks]
-  );
 
-  // Highlighted primary CTA: prefer Google Reviews, else WhatsApp, else first link
   const primaryLink = useMemo(() => {
     if (!activeLinks.length) return null;
     return (
-      reviewLink ||
+      activeLinks.find((link) => link.type === "google_reviews") ||
       activeLinks.find((link) => link.type === "whatsapp") ||
       activeLinks[0]
     );
-  }, [activeLinks, reviewLink]);
+  }, [activeLinks]);
 
   const secondaryLinks = useMemo(
     () => activeLinks.filter((link) => link !== primaryLink),
     [activeLinks, primaryLink]
   );
 
-  useEffect(() => {
-    if (business && reviewLink) {
-      setReviewDraft(generateShopReview(business));
-    } else {
-      setReviewDraft("");
-    }
-  }, [business, reviewLink]);
-
-  function copyReviewText(text) {
-    setCopyError("");
-    if (!navigator.clipboard?.writeText) {
-      setCopyError("Auto-copy is unavailable in this browser. Copy the text below manually.");
-      return;
-    }
-    navigator.clipboard
-      .writeText(text)
-      .then(() => {
-        setReviewCopied(true);
-        if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = window.setTimeout(() => setReviewCopied(false), 3500);
-      })
-      .catch(() => {
-        setCopyError("Could not copy automatically. Tap Copy below.");
-      });
-  }
-
-  function handlePrimaryClick(link) {
-    if (link.type !== "google_reviews" || !business) return;
-    const text = reviewDraft || generateShopReview(business);
-    setReviewDraft(text);
-    copyReviewText(text);
-  }
-
-  function handleCopyAndOpenReview() {
-    if (!reviewLink || !business) return;
-    const text = reviewDraft || generateShopReview(business);
-    setReviewDraft(text);
-    copyReviewText(text);
-  }
-
-  function handleRegenerate() {
+  async function handleShareProfile() {
     if (!business) return;
-    setReviewDraft(generateShopReview(business));
-    setReviewCopied(false);
-    setCopyError("");
+    const shareUrl = `${window.location.origin}/business/${business.businessId}`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: business.name, url: shareUrl });
+        return;
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+      }
+    }
+    if (!navigator.clipboard?.writeText) return;
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+      setLinkCopied(true);
+      if (copyTimerRef.current) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      // Ignore clipboard failures on restricted contexts
+    }
   }
 
   const accentHex = /^#[0-9a-fA-F]{6}$/.test(business?.accentColor || "")
@@ -201,6 +176,9 @@ export default function PublicBusiness({ method }) {
   const PrimaryIcon = primaryLink ? icons[primaryLink.type] || LinkIcon : LinkIcon;
   const nicheKey = detectNiche(business);
   const categoryLabel = NICHE_LABELS[nicheKey] || "Featured Business";
+  const primarySubtitle = primaryLink
+    ? PLATFORM_HINTS[primaryLink.type] || PLATFORM_HINTS.custom
+    : "";
 
   return (
     <main className="luxe-shell" style={{ "--shop-accent": accentHex, "--shop-accent-ink": accentInk }}>
@@ -219,7 +197,10 @@ export default function PublicBusiness({ method }) {
               )}
             </div>
 
-            <span className="luxe-kicker">{categoryLabel}</span>
+            <span className="luxe-kicker">
+              <span className="luxe-kicker-dot" aria-hidden="true" />
+              {categoryLabel}
+            </span>
             <h1 className="luxe-serif-title">{business.name}</h1>
 
             {business.address && (
@@ -237,31 +218,27 @@ export default function PublicBusiness({ method }) {
             href={primaryLink.url}
             target="_blank"
             rel="noopener noreferrer"
-            onClick={() => handlePrimaryClick(primaryLink)}
           >
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-              <PrimaryIcon size={21} aria-hidden="true" />
+            <div className="luxe-primary-cta-main">
+              <span className="luxe-primary-cta-icon" aria-hidden="true">
+                <PrimaryIcon size={20} />
+              </span>
               <div>
-                <div>{primaryLink.label}</div>
-                {primaryLink.type === "google_reviews" && (
-                  <small>Copies a ready-to-paste review automatically</small>
-                )}
+                <div className="luxe-primary-cta-title">{primaryLink.label}</div>
+                <small>{primarySubtitle}</small>
               </div>
             </div>
-            <ArrowUpRight size={20} aria-hidden="true" />
+            <span className="luxe-primary-cta-arrow" aria-hidden="true">
+              <ArrowUpRight size={18} />
+            </span>
           </a>
-        )}
-
-        {reviewCopied && (
-          <div className="success-note" role="status" aria-live="polite">
-            Review for <b>{business.name}</b> copied! Paste &amp; post it on Google.
-          </div>
         )}
 
         {secondaryLinks.length > 0 && (
           <div className="luxe-bento-grid">
             {secondaryLinks.map((link, i) => {
               const Icon = icons[link.type] || LinkIcon;
+              const hint = PLATFORM_HINTS[link.type] || PLATFORM_HINTS.custom;
               return (
                 <a
                   className="luxe-bento-tile"
@@ -276,61 +253,14 @@ export default function PublicBusiness({ method }) {
                     </span>
                     <ArrowUpRight size={17} className="linktree-arrow" aria-hidden="true" />
                   </div>
-                  <b>{link.label}</b>
+                  <div className="luxe-bento-copy">
+                    <b>{link.label}</b>
+                    <small>{hint}</small>
+                  </div>
                 </a>
               );
             })}
           </div>
-        )}
-
-        {reviewLink && reviewDraft && (
-          <section className="luxe-review-card" aria-label="Quick review card">
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, fontWeight: 700 }}>
-                <Sparkles size={14} aria-hidden="true" />
-                Quick review draft
-              </span>
-              <span className="muted" style={{ fontSize: 11 }}>
-                Tailored to {business.name}
-              </span>
-            </div>
-
-            <blockquote className="luxe-review-quote">{reviewDraft}</blockquote>
-
-            {copyError && (
-              <div className="error-box" role="alert">
-                <AlertCircle size={15} aria-hidden="true" />
-                <span>{copyError}</span>
-              </div>
-            )}
-
-            {reviewCopied && (
-              <div className="success-note" role="status" style={{ padding: "8px 10px", fontSize: 12 }}>
-                Copied to clipboard — paste it in Google Reviews!
-              </div>
-            )}
-
-            <div className="luxe-review-actions">
-              <button type="button" className="luxe-btn-outline" onClick={handleRegenerate}>
-                <RefreshCw size={14} aria-hidden="true" />
-                <span>New</span>
-              </button>
-              <button type="button" className="luxe-btn-outline" onClick={() => copyReviewText(reviewDraft)}>
-                {reviewCopied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                <span>{reviewCopied ? "Copied" : "Copy"}</span>
-              </button>
-              <a
-                className="luxe-btn-dark"
-                href={reviewLink.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={handleCopyAndOpenReview}
-              >
-                <span>Copy &amp; Open Review</span>
-                <ArrowUpRight size={15} aria-hidden="true" />
-              </a>
-            </div>
-          </section>
         )}
 
         {!activeLinks.length && (
@@ -340,6 +270,20 @@ export default function PublicBusiness({ method }) {
             </p>
           </div>
         )}
+
+        <button
+          type="button"
+          className="luxe-utility-tile"
+          onClick={handleShareProfile}
+        >
+          <span className="luxe-utility-main">
+            <span className="luxe-utility-icon" aria-hidden="true">
+              {linkCopied ? <Check size={16} /> : <Share2 size={16} />}
+            </span>
+            <span>{linkCopied ? "Shop link copied" : `Share ${business.name}`}</span>
+          </span>
+          <small>{linkCopied ? "Ready to paste" : "Send profile"}</small>
+        </button>
 
         <footer className="luxe-footer">Curated via Growwvia</footer>
       </article>

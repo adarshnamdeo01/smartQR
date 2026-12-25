@@ -20,7 +20,8 @@ const businessSchema = new mongoose.Schema({
   coverImageUrl: { type: String, default: "" },
   links: [linkSchema],
   active: { type: Boolean, default: true },
-  scans: { type: Number, default: 0 }
+  scans: { type: Number, default: 0 },
+  lastScannedAt: { type: Date, default: null }
 }, { timestamps: true });
 
 businessSchema.index({ createdAt: -1 });

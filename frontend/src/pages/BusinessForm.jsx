@@ -14,10 +14,13 @@ import {
   AlertCircle,
   Upload,
   X,
-  Pipette
+  Pipette,
+  RotateCcw
 } from "lucide-react";
 import QRCode from "qrcode";
 import api, { PUBLIC_BASE } from "../api";
+import ConfirmDialog from "../components/ConfirmDialog";
+import { formatScanDateTime } from "../utils/formatDateTime";
 
 const LINK_PRESETS = {
   instagram: {
@@ -221,6 +224,8 @@ const emptyForm = {
   services: "",
   shopCode: "",
   active: true,
+  scans: 0,
+  lastScannedAt: null,
   links: []
 };
 
@@ -238,6 +243,8 @@ export default function BusinessForm() {
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [confirmResetScans, setConfirmResetScans] = useState(false);
+  const [resettingScans, setResettingScans] = useState(false);
   const [loading, setLoading] = useState(editing);
   const [generatingCode, setGeneratingCode] = useState(false);
   const [copied, setCopied] = useState("");
@@ -455,6 +462,24 @@ export default function BusinessForm() {
       setConfirmDelete(false);
     }
   }
+
+  async function resetScans() {
+    setResettingScans(true);
+    setError("");
+    setNotice("");
+    try {
+      await api.post(`/businesses/${id}/reset-scans`);
+      setForm((current) => ({ ...current, scans: 0, lastScannedAt: null }));
+      setNotice("Scan count and last scanned history cleared.");
+      setConfirmResetScans(false);
+    } catch (err) {
+      setError(err.response?.data?.message || "Could not reset scan count");
+    } finally {
+      setResettingScans(false);
+    }
+  }
+
+  const lastScanInfo = formatScanDateTime(form.lastScannedAt);
 
   if (loading) {
     return (
@@ -906,26 +931,27 @@ export default function BusinessForm() {
                 autoComplete="off"
                 spellCheck={false}
                 maxLength={4}
+                aria-describedby={editing ? "shop-code-immutable-links-hint" : undefined}
                 value={form.shopCode || ""}
-                disabled={editing}
                 onChange={(e) => change("shopCode", e.target.value.replace(/\D/g, "").slice(0, 4))}
                 placeholder="1024"
               />
+              {editing && (
+                <small id="shop-code-immutable-links-hint" className="muted">
+                  QR and NFC links stay unchanged when you edit this 4-digit ID.
+                </small>
+              )}
             </div>
 
-            {!editing && (
-              <button
-                type="button"
-                className="btn secondary small full"
-                onClick={generateCode}
-                disabled={generatingCode}
-              >
-                <RefreshCw size={14} aria-hidden="true" />
-                <span>{generatingCode ? "Generating…" : "Generate unique ID"}</span>
-              </button>
-            )}
-
-            {editing && <div className="code-preview">{form.shopCode}</div>}
+            <button
+              type="button"
+              className="btn secondary small full"
+              onClick={generateCode}
+              disabled={generatingCode}
+            >
+              <RefreshCw size={14} aria-hidden="true" />
+              <span>{generatingCode ? "Generating…" : "Generate unique ID"}</span>
+            </button>
 
             <label className="checkbox-row">
               <input
@@ -935,6 +961,34 @@ export default function BusinessForm() {
               />
               <span>Shop is active</span>
             </label>
+
+            {editing && (
+              <div className="scan-summary-box">
+                <div className="scan-summary-row">
+                  <span className="muted">Total scans</span>
+                  <strong className="mono">{Number(form.scans || 0).toLocaleString()}</strong>
+                </div>
+                <div className="scan-summary-row">
+                  <span className="muted">Last scanned</span>
+                  <span>
+                    {lastScanInfo ? (
+                      <time dateTime={lastScanInfo.iso}>{lastScanInfo.label}</time>
+                    ) : (
+                      "Never"
+                    )}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn secondary small full"
+                  disabled={resettingScans}
+                  onClick={() => setConfirmResetScans(true)}
+                >
+                  <RotateCcw size={14} aria-hidden="true" />
+                  <span>Reset scan count</span>
+                </button>
+              </div>
+            )}
 
             {error && (
               <div className="error-box" role="alert">
@@ -962,48 +1016,40 @@ export default function BusinessForm() {
             </Link>
 
             {editing && (
-              <div style={{ borderTop: "1px solid var(--border)", paddingTop: 14, display: "grid", gap: 8 }}>
-                {!confirmDelete ? (
-                  <button
-                    type="button"
-                    className="btn danger full"
-                    onClick={() => setConfirmDelete(true)}
-                  >
-                    <Trash2 size={15} aria-hidden="true" />
-                    <span>Delete business</span>
-                  </button>
-                ) : (
-                  <>
-                    <p className="muted" style={{ margin: 0, color: "var(--danger-text)", fontWeight: 500 }}>
-                      Permanently delete {form.name} and its scan history?
-                    </p>
-                    <div style={{ display: "flex", gap: 8 }}>
-                      <button
-                        type="button"
-                        className="btn secondary small"
-                        style={{ flex: 1 }}
-                        disabled={deleting}
-                        onClick={() => setConfirmDelete(false)}
-                      >
-                        Cancel
-                      </button>
-                      <button
-                        type="button"
-                        className="btn danger small"
-                        style={{ flex: 1 }}
-                        disabled={deleting}
-                        onClick={deleteBusiness}
-                      >
-                        {deleting ? "Deleting…" : "Confirm"}
-                      </button>
-                    </div>
-                  </>
-                )}
+              <div style={{ borderTop: "1px solid var(--border)", paddingTop: 14 }}>
+                <button
+                  type="button"
+                  className="btn danger full"
+                  onClick={() => setConfirmDelete(true)}
+                >
+                  <Trash2 size={15} aria-hidden="true" />
+                  <span>Delete business</span>
+                </button>
               </div>
             )}
           </section>
         </aside>
       </form>
+
+      <ConfirmDialog
+        open={confirmResetScans}
+        title="Reset shop scan count?"
+        message={`This will reset scans for ${form.name || "this shop"} to 0 and clear its last scanned timestamp and scan logs.`}
+        confirmLabel="Reset scan count"
+        busy={resettingScans}
+        onConfirm={resetScans}
+        onCancel={() => !resettingScans && setConfirmResetScans(false)}
+      />
+
+      <ConfirmDialog
+        open={confirmDelete}
+        title={`Delete ${form.name || "business"}?`}
+        message="This permanently deletes this business, its links, and all scan history. Printed QR codes and NFC tags for this shop will stop working."
+        confirmLabel="Delete business"
+        busy={deleting}
+        onConfirm={deleteBusiness}
+        onCancel={() => !deleting && setConfirmDelete(false)}
+      />
     </>
   );
 }
