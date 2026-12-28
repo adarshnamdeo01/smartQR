@@ -16,6 +16,9 @@ dist-ssr
 npm-debug.log*
 deployment_notes.md
 
+# Local agent planning/PRD docs
+tasks/
+
 # OS & editor files
 .DS_Store
 Thumbs.db
