@@ -36,7 +36,7 @@ export default function Layout({ children }) {
             className="nav-link"
             href={`${PUBLIC_BASE}/identify`}
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             title="Universal QR page"
           >
             <ExternalLink size={18} aria-hidden="true" />

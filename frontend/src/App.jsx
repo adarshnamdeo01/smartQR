@@ -25,11 +25,11 @@ function RouteFallback({ label = "Loading…" }) {
 }
 
 function Protected({ children }) {
-  const { token, verifying } = useAuth();
+  const { token, verifying, verified } = useAuth();
   if (verifying) {
     return <RouteFallback label="Verifying administrator session…" />;
   }
-  return token ? (
+  return token && verified ? (
     <Suspense fallback={<RouteFallback />}>
       <Layout>{children}</Layout>
     </Suspense>

@@ -15,7 +15,13 @@ import {
   Check,
   Copy
 } from "lucide-react";
-import api, { consumePrefetchedPublic, resolvePublicAssetUrl } from "../api";
+import api, {
+  consumePrefetchedPublic,
+  isValidBusinessId,
+  resolvePublicAssetUrl,
+  safeHttpUrl,
+  safeImageUrl
+} from "../api";
 import { detectNiche, NICHE_LABELS } from "../utils/reviewGenerator";
 
 const icons = {
@@ -83,8 +89,9 @@ function removeCachedBusiness(id) {
 export default function PublicBusiness({ method }) {
   const { businessId } = useParams();
   const location = useLocation();
-  const preloaded = method === "direct" ? location.state?.business : null;
-  const cached = !preloaded ? readCachedBusiness(businessId) : null;
+  const validId = isValidBusinessId(businessId);
+  const preloaded = validId && method === "direct" ? location.state?.business : null;
+  const cached = validId && !preloaded ? readCachedBusiness(businessId) : null;
   const [business, setBusiness] = useState(preloaded || cached || null);
   const [error, setError] = useState("");
   const [failedLogoUrl, setFailedLogoUrl] = useState("");
@@ -105,6 +112,12 @@ export default function PublicBusiness({ method }) {
     setFailedLogoUrl("");
     setShareState("idle");
     setStatusMessage("");
+    if (!validId) {
+      setBusiness(null);
+      setError("Business not found");
+      setLoadingStatus("");
+      return;
+    }
     if (preloaded && preloaded.businessId === businessId) {
       writeCachedBusiness(preloaded);
       setBusiness(preloaded);
@@ -129,12 +142,13 @@ export default function PublicBusiness({ method }) {
       }, 100);
     }
 
+    const encodedId = encodeURIComponent(businessId.trim());
     const endpoint =
       method === "qr"
-        ? `/public/qr/${businessId}`
+        ? `/public/qr/${encodedId}`
         : method === "nfc"
-          ? `/public/nfc/${businessId}`
-          : `/public/business/${businessId}`;
+          ? `/public/nfc/${encodedId}`
+          : `/public/business/${encodedId}`;
 
     const request = consumePrefetchedPublic(endpoint) || api.get(endpoint);
     request
@@ -158,9 +172,17 @@ export default function PublicBusiness({ method }) {
       cancelled = true;
       if (statusTimer) window.clearTimeout(statusTimer);
     };
-  }, [businessId, method, preloaded]);
+  }, [businessId, validId, method, preloaded]);
 
-  const activeLinks = useMemo(() => business?.links || [], [business]);
+  const activeLinks = useMemo(
+    () =>
+      (business?.links || []).reduce((acc, link) => {
+        const cleanUrl = safeHttpUrl(link?.url);
+        if (cleanUrl) acc.push({ ...link, url: cleanUrl });
+        return acc;
+      }, []),
+    [business]
+  );
 
   const primaryLink = useMemo(() => {
     if (!activeLinks.length) return null;
@@ -338,7 +360,7 @@ export default function PublicBusiness({ method }) {
     ? PLATFORM_HINTS[primaryLink.type] || PLATFORM_HINTS.custom
     : "";
   const shareUrl = `${window.location.origin}/business/${business.businessId}`;
-  const resolvedLogoUrl = resolvePublicAssetUrl(business.logoUrl);
+  const resolvedLogoUrl = safeImageUrl(resolvePublicAssetUrl(business.logoUrl));
 
   return (
     <main className="luxe-shell" style={{ "--shop-accent": accentHex, "--shop-accent-ink": accentInk }}>

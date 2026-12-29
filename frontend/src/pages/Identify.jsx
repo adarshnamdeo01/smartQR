@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { ArrowRight, AlertCircle, ShieldCheck } from "lucide-react";
-import api, { API_URL } from "../api";
+import api, { API_URL, isValidBusinessId } from "../api";
 
 export default function Identify() {
   const [code, setCode] = useState("");
@@ -32,12 +32,15 @@ export default function Identify() {
     setLoading(true);
     try {
       const { data } = await api.post("/public/verify-code", { code });
+      if (!isValidBusinessId(data?.businessId)) {
+        throw new Error("Invalid shop response");
+      }
       try {
         sessionStorage.setItem(`smartqr_shop_${data.businessId}`, JSON.stringify(data));
       } catch {
         // Ignore storage quota or private browsing errors
       }
-      navigate(`/business/${data.businessId}`, { state: { business: data } });
+      navigate(`/business/${encodeURIComponent(data.businessId)}`, { state: { business: data } });
     } catch (err) {
       const msg = !err.response
         ? "Unable to connect right now. Please check your internet connection and try again."

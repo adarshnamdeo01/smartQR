@@ -15,6 +15,7 @@ dist-ssr
 *.log
 npm-debug.log*
 deployment_notes.md
+DEPLOYMENT_NOTES.md
 
 # Local agent planning/PRD docs
 tasks/

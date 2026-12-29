@@ -4,18 +4,33 @@ import Business from "../models/Business.js";
 import Scan from "../models/Scan.js";
 import { requireAdmin } from "../middleware/auth.js";
 import { generateBusinessId, generateShopCode } from "../utils/ids.js";
+import {
+  createDistributedLimiter,
+  invalidateShopCache,
+  normalizeBusinessId,
+  setCachedShop
+} from "../utils/shopCache.js";
+import { isSafeImageValue, isSafePublicUrl } from "../utils/urlValidation.js";
 
 const router = Router();
-const validUrl = (value) => {
-  try { const u = new URL(value); return ["http:", "https:"].includes(u.protocol); }
-  catch { return false; }
-};
+router.use((_req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  next();
+});
 
-const DATA_IMAGE_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
-const validImageValue = (value) => {
-  if (validUrl(value)) return true;
-  return DATA_IMAGE_RE.test(value) && value.length <= 450_000;
-};
+const adminMutationLimiter = createDistributedLimiter({
+  prefix: "admin-write",
+  windowMs: 60 * 1000,
+  limit: 30,
+  message: "Too many admin changes. Please slow down."
+});
+
+const resetLimiter = createDistributedLimiter({
+  prefix: "admin-reset",
+  windowMs: 5 * 60 * 1000,
+  limit: 5,
+  message: "Too many scan reset requests. Try again shortly."
+});
 
 const ALLOWED_LINK_TYPES = [
   "instagram",
@@ -37,8 +52,8 @@ function validateAndNormalizeLinks(links, preserveIds = false) {
     if (!link || typeof link !== "object" || typeof link.label !== "string" || !link.label.trim() || link.label.trim().length > 80) {
       return { error: "Every link needs a display name of 1–80 characters" };
     }
-    if (typeof link.url !== "string" || !validUrl(link.url.trim())) {
-      return { error: `Invalid URL for link: ${link.label}` };
+    if (typeof link.url !== "string" || !isSafePublicUrl(link.url.trim())) {
+      return { error: `Invalid or unsupported URL for link: ${link.label}` };
     }
     const type = link.type || "custom";
     if (!ALLOWED_LINK_TYPES.includes(type)) {
@@ -85,7 +100,7 @@ async function attachMissingLastScannedAt(rows) {
   });
 }
 
-router.post("/reset-scans", requireAdmin, async (_req, res) => {
+router.post("/reset-scans", requireAdmin, resetLimiter, async (_req, res) => {
   const bizResult = await Business.updateMany(
     {},
     [{ $set: { scans: 0, lastScannedAt: null, scanEpoch: { $add: [{ $ifNull: ["$scanEpoch", 0] }, 1] } } }]
@@ -145,7 +160,7 @@ router.post("/reset-scans", requireAdmin, async (_req, res) => {
 });
 
 router.get("/", requireAdmin, async (req, res) => {
-  const q = String(req.query.q || "").trim();
+  const q = String(req.query.q || "").trim().slice(0, 100);
   const rawLimit = Number.parseInt(String(req.query.limit || ""), 10);
   const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : 0;
   const filter = q ? { $or: [{ name: new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") }, { shopCode: q }] } : {};
@@ -155,7 +170,7 @@ router.get("/", requireAdmin, async (req, res) => {
   res.json(await attachMissingLastScannedAt(rows));
 });
 
-router.post("/", requireAdmin, async (req, res) => {
+router.post("/", requireAdmin, adminMutationLimiter, async (req, res) => {
   const {
     name, logoUrl = "", address = "", description = "", category = "", services = "",
     accentColor = "", coverImageUrl = "", links = [], shopCode, active = true
@@ -173,11 +188,11 @@ router.post("/", requireAdmin, async (req, res) => {
   if (typeof accentColor !== "string" || (accentColor.trim() && !/^#[0-9a-fA-F]{6}$/.test(accentColor.trim()))) {
     return res.status(400).json({ message: "Accent color must be a 6-digit hex color (e.g. #1B4332)" });
   }
-  if (typeof logoUrl !== "string" || (logoUrl.trim() && !validImageValue(logoUrl.trim()))) {
-    return res.status(400).json({ message: "Logo must be a valid http(s) URL or uploaded PNG/JPG/WebP image (max 300 KB)" });
+  if (typeof logoUrl !== "string" || (logoUrl.trim() && !isSafeImageValue(logoUrl.trim()))) {
+    return res.status(400).json({ message: "Logo must be a valid public http(s) URL or uploaded PNG/JPG/WebP image (max 300 KB)" });
   }
-  if (typeof coverImageUrl !== "string" || (coverImageUrl.trim() && !validImageValue(coverImageUrl.trim()))) {
-    return res.status(400).json({ message: "Cover image must be a valid http(s) URL or uploaded PNG/JPG/WebP image (max 300 KB)" });
+  if (typeof coverImageUrl !== "string" || (coverImageUrl.trim() && !isSafeImageValue(coverImageUrl.trim()))) {
+    return res.status(400).json({ message: "Cover image must be a valid public http(s) URL or uploaded PNG/JPG/WebP image (max 300 KB)" });
   }
 
   const code = shopCode === undefined || shopCode === null || String(shopCode).trim() === ""
@@ -201,6 +216,11 @@ router.post("/", requireAdmin, async (req, res) => {
       coverImageUrl: typeof coverImageUrl === "string" ? coverImageUrl.trim() : "",
       links: normalizedLinks, active: active !== false
     });
+    if (business.active) {
+      await setCachedShop(business);
+    } else {
+      await invalidateShopCache({ shopCode: business.shopCode });
+    }
     return res.status(201).json(business);
   } catch (error) {
     if (error?.code === 11000) {
@@ -212,30 +232,37 @@ router.post("/", requireAdmin, async (req, res) => {
 });
 
 router.get("/:id", requireAdmin, async (req, res) => {
-  const business = await Business.findOne({ businessId: req.params.id });
+  const businessId = normalizeBusinessId(req.params.id);
+  if (!businessId) return res.status(404).json({ message: "Business not found" });
+  const business = await Business.findOne({ businessId });
   if (!business) return res.status(404).json({ message: "Business not found" });
   const [enriched] = await attachMissingLastScannedAt([business]);
   res.json(enriched);
 });
 
-router.post("/:id/reset-scans", requireAdmin, async (req, res) => {
+router.post("/:id/reset-scans", requireAdmin, resetLimiter, async (req, res) => {
+  const businessId = normalizeBusinessId(req.params.id);
+  if (!businessId) return res.status(404).json({ message: "Business not found" });
   const business = await Business.findOneAndUpdate(
-    { businessId: req.params.id },
+    { businessId },
     [{ $set: { scans: 0, lastScannedAt: null, scanEpoch: { $add: [{ $ifNull: ["$scanEpoch", 0] }, 1] } } }],
     { new: true }
   );
   if (!business) return res.status(404).json({ message: "Business not found" });
   const currentEpoch = business.scanEpoch || 0;
   await Scan.deleteMany({
-    businessId: req.params.id,
+    businessId,
     $or: [{ scanEpoch: { $lt: currentEpoch } }, { scanEpoch: { $exists: false } }]
   });
   res.json({ message: "Shop scan count reset", business });
 });
 
-router.put("/:id", requireAdmin, async (req, res) => {
-  const business = await Business.findOne({ businessId: req.params.id });
+router.put("/:id", requireAdmin, adminMutationLimiter, async (req, res) => {
+  const businessId = normalizeBusinessId(req.params.id);
+  if (!businessId) return res.status(404).json({ message: "Business not found" });
+  const business = await Business.findOne({ businessId });
   if (!business) return res.status(404).json({ message: "Business not found" });
+  const previousShopCode = business.shopCode;
   const { name, logoUrl, address, description, category, services, accentColor, coverImageUrl, links, active, shopCode } = req.body || {};
   if (name !== undefined && (typeof name !== "string" || !name.trim() || name.trim().length > 120)) return res.status(400).json({ message: "Business name must contain 1–120 characters" });
   if (address !== undefined && (typeof address !== "string" || address.length > 300)) return res.status(400).json({ message: "Address must be 300 characters or fewer" });
@@ -254,8 +281,8 @@ router.put("/:id", requireAdmin, async (req, res) => {
   }
   if (name !== undefined) business.name = name.trim();
   if (logoUrl !== undefined) {
-    if (typeof logoUrl !== "string" || (logoUrl.trim() && !validImageValue(logoUrl.trim()))) {
-      return res.status(400).json({ message: "Logo must be a valid http(s) URL or uploaded PNG/JPG/WebP image (max 300 KB)" });
+    if (typeof logoUrl !== "string" || (logoUrl.trim() && !isSafeImageValue(logoUrl.trim()))) {
+      return res.status(400).json({ message: "Logo must be a valid public http(s) URL or uploaded PNG/JPG/WebP image (max 300 KB)" });
     }
     business.logoUrl = logoUrl.trim();
   }
@@ -265,8 +292,8 @@ router.put("/:id", requireAdmin, async (req, res) => {
   if (services !== undefined) business.services = services.trim();
   if (accentColor !== undefined) business.accentColor = accentColor.trim();
   if (coverImageUrl !== undefined) {
-    if (typeof coverImageUrl !== "string" || (coverImageUrl.trim() && !validImageValue(coverImageUrl.trim()))) {
-      return res.status(400).json({ message: "Cover image must be a valid http(s) URL or uploaded PNG/JPG/WebP image (max 300 KB)" });
+    if (typeof coverImageUrl !== "string" || (coverImageUrl.trim() && !isSafeImageValue(coverImageUrl.trim()))) {
+      return res.status(400).json({ message: "Cover image must be a valid public http(s) URL or uploaded PNG/JPG/WebP image (max 300 KB)" });
     }
     business.coverImageUrl = coverImageUrl.trim();
   }
@@ -282,13 +309,30 @@ router.put("/:id", requireAdmin, async (req, res) => {
     if (error?.code === 11000) return res.status(409).json({ message: "This shop ID is already assigned" });
     throw error;
   }
+  if (business.active) {
+    await setCachedShop(business);
+    if (previousShopCode !== business.shopCode) {
+      await invalidateShopCache({ shopCode: previousShopCode });
+    }
+  } else {
+    await invalidateShopCache({
+      businessId: business.businessId,
+      shopCode: business.shopCode,
+      previousShopCode
+    });
+  }
   res.json(business);
 });
 
-router.delete("/:id", requireAdmin, async (req, res) => {
-  const deleted = await Business.findOneAndDelete({ businessId: req.params.id });
+router.delete("/:id", requireAdmin, adminMutationLimiter, async (req, res) => {
+  const businessId = normalizeBusinessId(req.params.id);
+  if (!businessId) return res.status(404).json({ message: "Business not found" });
+  const deleted = await Business.findOneAndDelete({ businessId });
   if (!deleted) return res.status(404).json({ message: "Business not found" });
-  await Scan.deleteMany({ businessId: req.params.id });
+  await Promise.all([
+    Scan.deleteMany({ businessId }),
+    invalidateShopCache({ businessId: deleted.businessId, shopCode: deleted.shopCode })
+  ]);
   res.json({ message: "Business deleted" });
 });
 

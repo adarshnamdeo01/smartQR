@@ -1,28 +1,42 @@
 import { Router } from "express";
-import rateLimit from "express-rate-limit";
+import { connectDB } from "../config/db.js";
 import Business from "../models/Business.js";
 import Scan from "../models/Scan.js";
+import {
+  DATA_LOGO_RE,
+  createDistributedLimiter,
+  getCachedShopByBusinessId,
+  getCachedShopByCode,
+  invalidateShopCache,
+  normalizeBusinessId,
+  normalizeShopCode,
+  scheduleBackgroundTask,
+  serializePublicBusiness,
+  setCachedShop
+} from "../utils/shopCache.js";
+import {
+  MAX_DATA_IMAGE_LENGTH,
+  hasValidImageMagicBytes,
+  isSafePublicUrl
+} from "../utils/urlValidation.js";
 
 const router = Router();
-const codeLimiter = rateLimit({
+const codeLimiter = createDistributedLimiter({
+  prefix: "verify-code",
   windowMs: 15 * 60 * 1000,
-  limit: 30,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { message: "Too many attempts. Please try again later." }
+  limit: 15,
+  message: "Too many attempts. Please try again later."
 });
-const scanLimiter = rateLimit({
+const scanLimiter = createDistributedLimiter({
+  prefix: "public-scan",
   windowMs: 60 * 1000,
   limit: 60,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { message: "Too many requests. Please slow down." }
+  message: "Too many requests. Please slow down."
 });
-
-const DATA_LOGO_RE = /^data:(image\/(?:png|jpe?g|webp|gif));base64,([A-Za-z0-9+/=]+)$/i;
 
 const PUBLIC_PROJECTION = {
   businessId: 1,
+  shopCode: 1,
   name: 1,
   logoUrl: 1,
   address: 1,
@@ -31,28 +45,45 @@ const PUBLIC_PROJECTION = {
   services: 1,
   accentColor: 1,
   links: 1,
+  active: 1,
   scanEpoch: 1,
   updatedAt: 1
 };
 
-function serializePublicBusiness(business) {
-  const rawLogo = String(business.logoUrl || "");
-  const isDataLogo = DATA_LOGO_RE.test(rawLogo);
-  const logoVersion = business.updatedAt ? new Date(business.updatedAt).getTime() : 1;
-  return {
-    businessId: business.businessId,
-    name: business.name,
-    logoUrl: isDataLogo ? `/public/logo/${business.businessId}?v=${logoVersion}` : rawLogo,
-    address: business.address,
-    description: business.description,
-    category: business.category || "",
-    services: business.services || "",
-    accentColor: business.accentColor || "",
-    links: business.links.filter((link) => link.active).map(({ label, type, url }) => ({ label, type, url }))
-  };
+async function logScanWithEpochCheck(businessId, method, userAgent, epoch) {
+  const scanDoc = await Scan.create({ businessId, method, userAgent, scanEpoch: epoch });
+  const latest = await Business.findOne({ businessId }, { scanEpoch: 1 }).lean();
+  if (!latest || (latest.scanEpoch || 0) !== epoch) {
+    await Scan.deleteOne({ _id: scanDoc._id });
+  }
 }
 
-async function recordAndReturn(req, res, query, method) {
+async function recordScanOnly(businessId, method, userAgent) {
+  await connectDB();
+  const business = await Business.findOneAndUpdate(
+    { businessId, active: true },
+    [{ $set: { scans: { $add: [{ $ifNull: ["$scans", 0] }, 1] }, lastScannedAt: new Date() } }],
+    { new: true, projection: { businessId: 1, scanEpoch: 1 } }
+  );
+  if (!business) {
+    const existing = await Business.findOne({ businessId }, { shopCode: 1 }).lean();
+    await invalidateShopCache({ businessId, shopCode: existing?.shopCode });
+    return;
+  }
+  await logScanWithEpochCheck(business.businessId, method, userAgent, business.scanEpoch || 0);
+}
+
+async function recordAndReturn(req, res, query, method, cachedHit = null) {
+  const userAgent = String(req.get("user-agent") || "").slice(0, 512);
+  if (cachedHit) {
+    scheduleBackgroundTask("Background scan", () =>
+      recordScanOnly(cachedHit.businessId, method, userAgent)
+    );
+    return res.json(cachedHit);
+  }
+
+  const fetchedAt = Date.now();
+  await connectDB();
   const business = await Business.findOneAndUpdate(
     { ...query, active: true },
     [{ $set: { scans: { $add: [{ $ifNull: ["$scans", 0] }, 1] }, lastScannedAt: new Date() } }],
@@ -60,73 +91,108 @@ async function recordAndReturn(req, res, query, method) {
   );
   if (!business) return res.status(404).json({ message: "Business not found or inactive" });
 
+  const payload = serializePublicBusiness(business);
   const epoch = business.scanEpoch || 0;
-  const userAgent = String(req.get("user-agent") || "").slice(0, 512);
-  Scan.create({ businessId: business.businessId, method, userAgent, scanEpoch: epoch })
-    .then(async (scanDoc) => {
-      const latest = await Business.findOne(
-        { businessId: business.businessId },
-        { scanEpoch: 1 }
-      ).lean();
-      if (!latest || (latest.scanEpoch || 0) !== epoch) {
-        await Scan.deleteOne({ _id: scanDoc._id });
-      }
-    })
-    .catch((err) => {
-      console.error("Scan log failed:", err.message);
-    });
-  return res.json(serializePublicBusiness(business));
+  scheduleBackgroundTask("Cache warm & scan log", () =>
+    Promise.all([
+      setCachedShop(business, payload, fetchedAt),
+      logScanWithEpochCheck(business.businessId, method, userAgent, epoch)
+    ])
+  );
+  return res.json(payload);
 }
 
-// Serves uploaded shop logos as cacheable binary responses so shop JSON stays tiny.
+function sendLogoBinary(res, rawMime, b64, hasVersion) {
+  const mime = String(rawMime).toLowerCase() === "image/jpg" ? "image/jpeg" : String(rawMime).toLowerCase();
+  const buffer = Buffer.from(b64, "base64");
+  if (!buffer.length || buffer.length > MAX_DATA_IMAGE_LENGTH || !hasValidImageMagicBytes(mime, buffer)) {
+    return res.status(404).end();
+  }
+  res.set({
+    "Content-Type": mime,
+    "Content-Length": String(buffer.length),
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+    "Cache-Control": hasVersion
+      ? "public, max-age=86400, s-maxage=3600, stale-while-revalidate=86400"
+      : "public, max-age=60, s-maxage=300",
+    "Cross-Origin-Resource-Policy": "cross-origin"
+  });
+  return res.send(buffer);
+}
+
+// Serves uploaded shop logos directly for browser & Edge CDN caching (not stored in Redis).
 router.get("/logo/:businessId", scanLimiter, async (req, res) => {
+  const businessId = normalizeBusinessId(req.params.businessId);
+  if (!businessId) return res.status(404).end();
+
+  await connectDB();
   const business = await Business.findOne(
-    { businessId: req.params.businessId, active: true },
+    { businessId, active: true },
     { logoUrl: 1 }
   ).lean();
   if (!business?.logoUrl) return res.status(404).end();
 
-  const match = String(business.logoUrl).match(DATA_LOGO_RE);
+  const rawLogo = String(business.logoUrl).trim();
+  const match = rawLogo.length <= MAX_DATA_IMAGE_LENGTH ? rawLogo.match(DATA_LOGO_RE) : null;
   if (match) {
-    const [, mime, b64] = match;
-    const buffer = Buffer.from(b64, "base64");
-    res.set({
-      "Content-Type": mime,
-      "Content-Length": String(buffer.length),
-      "Cache-Control": "public, max-age=86400, stale-while-revalidate=604800",
-      "Cross-Origin-Resource-Policy": "cross-origin"
-    });
-    return res.send(buffer);
+    return sendLogoBinary(res, match[1], match[2], Boolean(req.query.v));
   }
-  return res.redirect(302, business.logoUrl);
+  if (isSafePublicUrl(rawLogo)) {
+    return res.redirect(302, rawLogo);
+  }
+  return res.status(404).end();
 });
 
 // QR code contains a shop-specific URL pointing to the frontend /qr/:businessId.
 router.get("/qr/:businessId", scanLimiter, async (req, res) => {
-  return recordAndReturn(req, res, { businessId: req.params.businessId }, "qr");
+  const businessId = normalizeBusinessId(req.params.businessId);
+  if (!businessId) return res.status(404).json({ message: "Business not found or inactive" });
+  const cached = await getCachedShopByBusinessId(businessId);
+  return recordAndReturn(req, res, { businessId }, "qr", cached);
 });
 
 // NFC tag contains a shop-specific URL pointing to the frontend /nfc/:businessId.
 router.get("/nfc/:businessId", scanLimiter, async (req, res) => {
-  return recordAndReturn(req, res, { businessId: req.params.businessId }, "nfc");
+  const businessId = normalizeBusinessId(req.params.businessId);
+  if (!businessId) return res.status(404).json({ message: "Business not found or inactive" });
+  const cached = await getCachedShopByBusinessId(businessId);
+  return recordAndReturn(req, res, { businessId }, "nfc", cached);
 });
 
-// Read-only profile fetch used when a customer refreshes a code-lookup page.
-// It does not increment scan analytics again.
+// Read-only profile fetch used when a customer refreshes or opens a shared link.
 router.get("/business/:businessId", scanLimiter, async (req, res) => {
+  const businessId = normalizeBusinessId(req.params.businessId);
+  if (!businessId) return res.status(404).json({ message: "Business not found or inactive" });
+
+  const cached = await getCachedShopByBusinessId(businessId);
+  if (cached) {
+    res.set("Cache-Control", "public, max-age=15, s-maxage=30, stale-while-revalidate=60");
+    return res.json(cached);
+  }
+
+  const fetchedAt = Date.now();
+  await connectDB();
   const business = await Business.findOne(
-    { businessId: req.params.businessId, active: true },
+    { businessId, active: true },
     PUBLIC_PROJECTION
   );
   if (!business) return res.status(404).json({ message: "Business not found or inactive" });
-  return res.json(serializePublicBusiness(business));
+
+  const payload = serializePublicBusiness(business);
+  scheduleBackgroundTask("Shop cache warm", () => setCachedShop(business, payload, fetchedAt));
+  res.set("Cache-Control", "public, max-age=15, s-maxage=30, stale-while-revalidate=60");
+  return res.json(payload);
 });
 
 router.post("/verify-code", codeLimiter, async (req, res) => {
-  const { code: rawCode = "" } = req.body || {};
-  const code = String(rawCode).trim();
-  if (!/^\d{4}$/.test(code)) return res.status(400).json({ message: "Enter a valid 4-digit shop code" });
-  return recordAndReturn(req, res, { shopCode: code }, "code");
+  const { code: rawCode } = req.body || {};
+  if (typeof rawCode !== "string" || rawCode.length > 16) {
+    return res.status(400).json({ message: "Enter a valid 4-digit shop code" });
+  }
+  const code = normalizeShopCode(rawCode);
+  if (!code) return res.status(400).json({ message: "Enter a valid 4-digit shop code" });
+  const cached = await getCachedShopByCode(code);
+  return recordAndReturn(req, res, { shopCode: code }, "code", cached);
 });
 
 export default router;
