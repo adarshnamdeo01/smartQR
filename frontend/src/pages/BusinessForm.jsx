@@ -18,7 +18,7 @@ import {
   RotateCcw
 } from "lucide-react";
 import QRCode from "qrcode";
-import api, { PUBLIC_BASE } from "../api";
+import api, { PUBLIC_BASE, isValidBusinessId } from "../api";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { formatScanDateTime } from "../utils/formatDateTime";
 
@@ -262,9 +262,14 @@ export default function BusinessForm() {
 
   useEffect(() => {
     if (!editing) return;
+    if (!isValidBusinessId(id)) {
+      setLoadError("Business not found");
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
     api
-      .get(`/businesses/${id}`)
+      .get(`/businesses/${encodeURIComponent(id.trim())}`)
       .then(({ data }) => {
         if (!cancelled) {
           const loadedLinks = (data.links || []).map((link) => {
@@ -416,7 +421,11 @@ export default function BusinessForm() {
     setSaving(true);
     try {
       if (editing) {
-        const { data } = await api.put(`/businesses/${id}`, payload);
+        if (!isValidBusinessId(id)) {
+          setError("Invalid business ID");
+          return;
+        }
+        const { data } = await api.put(`/businesses/${encodeURIComponent(id.trim())}`, payload);
         const reloadedLinks = (data.links || []).map((link) => {
           const preset = LINK_PRESETS[link.type] || LINK_PRESETS.custom;
           return { ...link, rawInput: preset.fromUrl(link.url) };
@@ -427,10 +436,10 @@ export default function BusinessForm() {
         setNotice("Shop details saved successfully.");
       } else {
         const { data } = await api.post("/businesses", payload);
-        navigate(`/admin/businesses/${data.businessId}`, { replace: true, state: { created: true } });
+        navigate(`/admin/businesses/${encodeURIComponent(data.businessId)}`, { replace: true, state: { created: true } });
       }
     } catch (err) {
-      setError(err.response?.data?.message || err.message || "Could not save shop");
+      setError(err.response?.data?.message || "Could not save shop");
     } finally {
       setSaving(false);
     }
@@ -462,10 +471,11 @@ export default function BusinessForm() {
   }
 
   async function deleteBusiness() {
+    if (!isValidBusinessId(id)) return;
     setDeleting(true);
     setError("");
     try {
-      await api.delete(`/businesses/${id}`);
+      await api.delete(`/businesses/${encodeURIComponent(id.trim())}`);
       navigate("/admin/businesses", { replace: true });
     } catch (err) {
       setError(err.response?.data?.message || "Could not delete shop");
@@ -475,11 +485,12 @@ export default function BusinessForm() {
   }
 
   async function resetScans() {
+    if (!isValidBusinessId(id)) return;
     setResettingScans(true);
     setResetError("");
     setNotice("");
     try {
-      await api.post(`/businesses/${id}/reset-scans`);
+      await api.post(`/businesses/${encodeURIComponent(id.trim())}/reset-scans`);
       resetVersionRef.current += 1;
       setForm((current) => ({ ...current, scans: 0, lastScannedAt: null }));
       setNotice("Scan count and last scanned history cleared.");
@@ -612,6 +623,10 @@ export default function BusinessForm() {
                       const file = e.target.files?.[0];
                       e.target.value = "";
                       if (!file) return;
+                      if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(file.type)) {
+                        setError("Please upload a PNG, JPG, WebP, or GIF image.");
+                        return;
+                      }
                       try {
                         setError("");
                         const compressed = await compressImageFile(file, 320, 90_000);
@@ -919,7 +934,7 @@ export default function BusinessForm() {
                     </div>
                   </div>
 
-                  <a className="text-link" href={qrUrl} target="_blank" rel="noreferrer">
+                  <a className="text-link" href={qrUrl} target="_blank" rel="noopener noreferrer">
                     <ExternalLink size={14} aria-hidden="true" />
                     <span>Test shop QR destination</span>
                   </a>

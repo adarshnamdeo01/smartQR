@@ -39,6 +39,7 @@ async function seedAdmin() {
 
   if (existingAdmin) {
     existingAdmin.password = passwordHash;
+    existingAdmin.tokenVersion = (existingAdmin.tokenVersion || 0) + 1;
     await existingAdmin.save();
     console.log(`Admin password updated successfully for: ${email}`);
     return;

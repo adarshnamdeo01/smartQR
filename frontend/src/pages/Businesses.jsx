@@ -78,7 +78,7 @@ export default function Businesses() {
     setError("");
     setNotice("");
     try {
-      await api.post(`/businesses/${resetTarget.businessId}/reset-scans`);
+      await api.post(`/businesses/${encodeURIComponent(resetTarget.businessId)}/reset-scans`);
       setRows((prev) =>
         prev.map((row) =>
           row.businessId === resetTarget.businessId

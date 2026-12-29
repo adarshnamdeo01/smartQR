@@ -103,7 +103,7 @@ export default function Login() {
               </div>
             )}
 
-            <button type="submit" className="btn primary full" disabled={loading}>
+            <button type="submit" className="btn primary full" disabled={loading || verifying}>
               <span>{loading ? "Signing in..." : "Sign in"}</span>
               <ArrowRight size={17} aria-hidden="true" />
             </button>
