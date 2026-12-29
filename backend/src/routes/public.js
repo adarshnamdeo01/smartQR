@@ -63,7 +63,7 @@ async function recordScanOnly(businessId, method, userAgent) {
   const business = await Business.findOneAndUpdate(
     { businessId, active: true },
     [{ $set: { scans: { $add: [{ $ifNull: ["$scans", 0] }, 1] }, lastScannedAt: new Date() } }],
-    { new: true, projection: { businessId: 1, scanEpoch: 1 } }
+    { new: true, updatePipeline: true, projection: { businessId: 1, scanEpoch: 1 } }
   );
   if (!business) {
     const existing = await Business.findOne({ businessId }, { shopCode: 1 }).lean();
@@ -87,7 +87,7 @@ async function recordAndReturn(req, res, query, method, cachedHit = null) {
   const business = await Business.findOneAndUpdate(
     { ...query, active: true },
     [{ $set: { scans: { $add: [{ $ifNull: ["$scans", 0] }, 1] }, lastScannedAt: new Date() } }],
-    { new: true, projection: PUBLIC_PROJECTION }
+    { new: true, updatePipeline: true, projection: PUBLIC_PROJECTION }
   );
   if (!business) return res.status(404).json({ message: "Business not found or inactive" });
 

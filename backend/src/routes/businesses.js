@@ -103,7 +103,8 @@ async function attachMissingLastScannedAt(rows) {
 router.post("/reset-scans", requireAdmin, resetLimiter, async (_req, res) => {
   const bizResult = await Business.updateMany(
     {},
-    [{ $set: { scans: 0, lastScannedAt: null, scanEpoch: { $add: [{ $ifNull: ["$scanEpoch", 0] }, 1] } } }]
+    [{ $set: { scans: 0, lastScannedAt: null, scanEpoch: { $add: [{ $ifNull: ["$scanEpoch", 0] }, 1] } } }],
+    { updatePipeline: true }
   );
   const current = await Business.find({}, { businessId: 1, scanEpoch: 1 }).lean();
   const epochByBusiness = new Map(current.map((b) => [b.businessId, b.scanEpoch || 0]));
@@ -246,7 +247,7 @@ router.post("/:id/reset-scans", requireAdmin, resetLimiter, async (req, res) => 
   const business = await Business.findOneAndUpdate(
     { businessId },
     [{ $set: { scans: 0, lastScannedAt: null, scanEpoch: { $add: [{ $ifNull: ["$scanEpoch", 0] }, 1] } } }],
-    { new: true }
+    { new: true, updatePipeline: true }
   );
   if (!business) return res.status(404).json({ message: "Business not found" });
   const currentEpoch = business.scanEpoch || 0;
