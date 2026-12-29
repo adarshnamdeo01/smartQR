@@ -50,6 +50,40 @@ app.get("/api/health", (_req, res) => {
   res.set("Cache-Control", "no-store");
   res.json({ status: "ok", service: "SmartQR API" });
 });
+
+app.get("/api/health/db", async (req, res) => {
+  const start = performance.now();
+
+  try {
+    // Step 1: Check MongoDB connection
+    await connectDB();
+
+    const connected = performance.now();
+
+    // Step 2: Ping MongoDB
+    await mongoose.connection.db.admin().ping();
+
+    const finished = performance.now();
+
+    res.status(200).json({
+      success: true,
+      message: "MongoDB is connected successfully",
+      timings: {
+        connectionTime: `${(connected - start).toFixed(2)} ms`,
+        pingTime: `${(finished - connected).toFixed(2)} ms`,
+        totalTime: `${(finished - start).toFixed(2)} ms`
+      }
+    });
+
+  } catch (error) {
+    res.status(500).json({
+      success: false,
+      message: "MongoDB connection failed",
+      error: error.message
+    });
+  }
+});
+
 app.use("/api/auth", authRoutes);
 app.use("/api/businesses", businessRoutes);
 app.use("/api/public", publicRoutes);
