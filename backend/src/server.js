@@ -8,7 +8,12 @@ import { connectDB, ensureDB } from "./config/db.js";
 import authRoutes from "./routes/auth.js";
 import businessRoutes from "./routes/businesses.js";
 import publicRoutes from "./routes/public.js";
-import { validateRedisEnv, waitForPendingBackgroundTasks } from "./utils/shopCache.js";
+import mongoose from "mongoose";
+import {
+  createDistributedLimiter,
+  validateRedisEnv,
+  waitForPendingBackgroundTasks
+} from "./utils/shopCache.js";
 
 const isProd = process.env.NODE_ENV === "production" || Boolean(process.env.VERCEL);
 
@@ -107,10 +112,57 @@ app.use("/api/businesses", express.json({ limit: "1mb" }));
 app.use(express.json({ limit: "64kb" }));
 app.use(morgan(isProd ? "tiny" : "dev"));
 
+const healthDbLimiter = createDistributedLimiter({
+  prefix: "health-db",
+  windowMs: 60 * 1000,
+  limit: 10,
+  message: "Too many health check requests. Try again shortly."
+});
+
 app.get("/api/health", (_req, res) => {
   res.set("Cache-Control", "no-store");
   res.json({ status: "ok", service: "SmartQR API" });
 });
+
+app.get("/api/health/db", healthDbLimiter, async (_req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    await connectDB();
+
+    const db = mongoose.connection.db;
+    if (!db) {
+      throw new Error("Database handle unavailable");
+    }
+
+    const results = [];
+    for (let i = 1; i <= 5; i++) {
+      const start = performance.now();
+      await db.admin().ping();
+      const end = performance.now();
+      results.push({
+        attempt: i,
+        pingTime: Number((end - start).toFixed(2))
+      });
+    }
+
+    const average = results.reduce((sum, item) => sum + item.pingTime, 0) / results.length;
+    return res.json({
+      success: true,
+      pingResults: results,
+      averagePing: `${average.toFixed(2)} ms`
+    });
+  } catch (error) {
+    console.error("DB health check failed:", {
+      name: error?.name || "Error",
+      message: error?.message || "Unknown error"
+    });
+    return res.status(503).json({
+      success: false,
+      message: "Database unavailable"
+    });
+  }
+});
+
 app.use("/api/auth", ensureDB, authRoutes);
 app.use("/api/businesses", ensureDB, businessRoutes);
 app.use("/api/public", publicRoutes);
