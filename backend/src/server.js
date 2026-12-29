@@ -8,6 +8,7 @@ import { connectDB } from "./config/db.js";
 import authRoutes from "./routes/auth.js";
 import businessRoutes from "./routes/businesses.js";
 import publicRoutes from "./routes/public.js";
+import mongoose from "mongoose";
 
 const app = express();
 app.disable("x-powered-by");
