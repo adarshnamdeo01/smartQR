@@ -52,38 +52,44 @@ app.get("/api/health", (_req, res) => {
   res.json({ status: "ok", service: "SmartQR API" });
 });
 
-app.get("/api/health/db", async (req, res) => {
-  const start = performance.now();
 
+app.get("/api/health/db", async (req, res) => {
   try {
-    // Step 1: Check MongoDB connection
     await connectDB();
 
-    const connected = performance.now();
+    const db = mongoose.connection.db;
+    const results = [];
 
-    // Step 2: Ping MongoDB
-    await mongoose.connection.db.admin().ping();
+    for (let i = 1; i <= 5; i++) {
+      const start = performance.now();
 
-    const finished = performance.now();
+      await db.admin().ping();
 
-    res.status(200).json({
+      const end = performance.now();
+
+      results.push({
+        attempt: i,
+        pingTime: Number((end - start).toFixed(2))
+      });
+    }
+
+    const average =
+      results.reduce((sum, item) => sum + item.pingTime, 0) / 5;
+
+    res.json({
       success: true,
-      message: "MongoDB is connected successfully",
-      timings: {
-        connectionTime: `${(connected - start).toFixed(2)} ms`,
-        pingTime: `${(finished - connected).toFixed(2)} ms`,
-        totalTime: `${(finished - start).toFixed(2)} ms`
-      }
+      pingResults: results,
+      averagePing: `${average.toFixed(2)} ms`
     });
 
   } catch (error) {
     res.status(500).json({
       success: false,
-      message: "MongoDB connection failed",
       error: error.message
     });
   }
 });
+
 
 app.use("/api/auth", authRoutes);
 app.use("/api/businesses", businessRoutes);
